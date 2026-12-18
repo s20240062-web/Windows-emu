@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct DesktopView: View {
     @State private var phase: ShellPhase = .boot
@@ -10,6 +11,30 @@ struct DesktopView: View {
     @State private var quickSettingsOpen = false
     @State private var powerMenuOpen = false
     @State private var shutdownMessage = "シャットダウンしています"
+    @State private var customWallpaper: UIImage? = DesktopView.loadWallpaper()
+    @State private var appearingIDs: Set<UUID> = []
+    @State private var minimizingIDs: Set<UUID> = []
+    @State private var closingIDs: Set<UUID> = []
+    @State private var contextMenuPoint: CGPoint? = nil
+
+    static func loadWallpaper() -> UIImage? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = docs.appendingPathComponent("wallpaper.img")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func setWallpaper(_ data: Data?) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = docs.appendingPathComponent("wallpaper.img")
+        if let data {
+            try? data.write(to: url, options: .atomic)
+            customWallpaper = UIImage(data: data)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+            customWallpaper = nil
+        }
+    }
 
     private let taskbarHeight: CGFloat = 48
 
@@ -20,7 +45,7 @@ struct DesktopView: View {
                 case .boot:
                     BootView { phase = .login }
                 case .login:
-                    LoginView { phase = .desktop }
+                    LoginView(customWallpaper: customWallpaper) { phase = .desktop }
                 case .shuttingDown:
                     ShutdownView(message: shutdownMessage) { phase = .off }
                 case .off:
@@ -37,16 +62,28 @@ struct DesktopView: View {
 
     private func desktop(in size: CGSize) -> some View {
         ZStack {
-            WallpaperView()
+            WallpaperView(customImage: customWallpaper)
                 .onTapGesture {
                     selectedIcon = nil
+                    contextMenuPoint = nil
                     closeFlyouts()
                 }
+                .gesture(
+                    LongPressGesture(minimumDuration: 0.45)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .onEnded { value in
+                            if case .second(true, let drag?) = value {
+                                contextMenuPoint = drag.location
+                                closeFlyouts()
+                            }
+                        }
+                )
 
             desktopIcons
 
             ForEach(windows) { window in
                 if !window.minimized {
+                    let transform = animationTransform(window, in: size)
                     AppWindowView(
                         window: window,
                         isActive: activeID == window.id,
@@ -56,9 +93,17 @@ struct DesktopView: View {
                         onMinimize: { minimize(window.id) },
                         onToggleMaximize: { toggleMaximize(window.id, in: size) },
                         onFrameChange: { frame in updateFrame(window.id, frame) },
-                        onDragEnd: { snap(window.id, in: size) }
+                        onDragEnd: { snap(window.id, in: size) },
+                        onWallpaperChange: { data in setWallpaper(data) }
                     )
+                    .scaleEffect(transform.scale, anchor: .bottom)
+                    .opacity(transform.opacity)
+                    .offset(y: transform.y)
                 }
+            }
+
+            if let point = contextMenuPoint {
+                contextMenu(at: point, in: size)
             }
 
             if startMenuOpen {
@@ -79,13 +124,11 @@ struct DesktopView: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(AppKind.desktopIcons) { app in
                 VStack(spacing: 4) {
-                    Image(systemName: app.icon)
-                        .font(.system(size: 34))
-                        .foregroundStyle(app.iconColor)
-                        .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1)
+                    AppIconView(app: app, size: 42)
+                        .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
                         .frame(width: 48, height: 48)
                     Text(app.rawValue)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.8), radius: 2, x: 0, y: 1)
                         .multilineTextAlignment(.center)
@@ -250,9 +293,7 @@ struct DesktopView: View {
             closeFlyouts()
         } label: {
             VStack(spacing: 2) {
-                Image(systemName: app.icon)
-                    .font(.system(size: 22))
-                    .foregroundStyle(app.iconColor)
+                AppIconView(app: app, size: 26)
                 Rectangle()
                     .fill(isOpen ? Color(red: 0.1, green: 0.45, blue: 0.85) : Color.clear)
                     .frame(width: isActive ? 16 : 6, height: 3)
@@ -306,9 +347,7 @@ struct DesktopView: View {
                         startMenuOpen = false
                     } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: app.icon)
-                                .font(.system(size: 30))
-                                .foregroundStyle(app.iconColor)
+                            AppIconView(app: app, size: 34)
                                 .frame(height: 36)
                             Text(app.rawValue)
                                 .font(.caption2)
@@ -546,31 +585,121 @@ struct DesktopView: View {
             height: height
         )
         let window = WindowState(app: app, frame: frame)
+        appearingIDs.insert(window.id)
         windows.append(window)
         activeID = window.id
         selectedIcon = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            withAnimation(.easeOut(duration: 0.24)) {
+                appearingIDs.remove(window.id)
+            }
+        }
+    }
+
+    private func animationTransform(_ window: WindowState, in size: CGSize)
+        -> (scale: CGFloat, opacity: Double, y: CGFloat) {
+        if minimizingIDs.contains(window.id) {
+            return (0.12, 0, size.height - window.frame.midY - taskbarHeight)
+        }
+        if closingIDs.contains(window.id) {
+            return (0.92, 0, 14)
+        }
+        if appearingIDs.contains(window.id) {
+            return (0.82, 0, 70)
+        }
+        return (1, 1, 0)
+    }
+
+    private func contextMenu(at point: CGPoint, in size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            contextItem("表示", icon: "square.grid.2x2") {}
+            contextItem("並べ替え", icon: "arrow.up.arrow.down") {}
+            contextItem("最新の情報に更新", icon: "arrow.clockwise") {}
+            Divider().padding(.vertical, 4)
+            contextItem("新規作成", icon: "plus.square") {}
+            Divider().padding(.vertical, 4)
+            contextItem("ディスプレイ設定", icon: "display") {
+                open(.settings, in: size)
+            }
+            contextItem("個人用設定", icon: "paintbrush") {
+                open(.settings, in: size)
+            }
+        }
+        .padding(6)
+        .frame(width: 250)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .stroke(Color.white.opacity(0.5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 16, x: 0, y: 6)
+        .position(x: min(max(point.x + 125, 135), size.width - 135),
+                  y: min(max(point.y + 110, 120), size.height - taskbarHeight - 120))
+    }
+
+    private func contextItem(_ label: String, icon: String,
+                             action: @escaping () -> Void) -> some View {
+        Button {
+            contextMenuPoint = nil
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .frame(width: 18)
+                    .foregroundStyle(Color(red: 0.2, green: 0.45, blue: 0.8))
+                Text(label).font(.callout)
+                Spacer()
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+        }
+        .buttonStyle(.plain)
     }
 
     private func activate(_ id: UUID) {
         guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        let wasMinimized = windows[index].minimized
+        if activeID == id && !wasMinimized && index == windows.count - 1 {
+            return
+        }
         windows[index].minimized = false
         let window = windows.remove(at: index)
         windows.append(window)
         activeID = id
+        if wasMinimized {
+            appearingIDs.insert(id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                withAnimation(.easeOut(duration: 0.26)) {
+                    appearingIDs.remove(id)
+                }
+            }
+        }
     }
 
     private func close(_ id: UUID) {
-        windows.removeAll { $0.id == id }
-        if activeID == id {
-            activeID = windows.last?.id
+        withAnimation(.easeIn(duration: 0.2)) {
+            closingIDs.insert(id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) {
+            windows.removeAll { $0.id == id }
+            closingIDs.remove(id)
+            if activeID == id {
+                activeID = windows.last(where: { !$0.minimized })?.id
+            }
         }
     }
 
     private func minimize(_ id: UUID) {
-        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
-        windows[index].minimized = true
-        if activeID == id {
-            activeID = windows.last(where: { !$0.minimized })?.id
+        withAnimation(.easeInOut(duration: 0.3)) {
+            minimizingIDs.insert(id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.31) {
+            guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+            windows[index].minimized = true
+            minimizingIDs.remove(id)
+            if activeID == id {
+                activeID = windows.last(where: { !$0.minimized })?.id
+            }
         }
     }
 
