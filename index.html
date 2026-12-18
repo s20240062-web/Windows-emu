@@ -119,7 +119,7 @@
   <h1>👁 視線判定 試作</h1>
   <p>
     iPadを<b>横向き</b>にして、顔をカメラから30〜40cmに置いてください。<br>
-    精度優先で、キャリブレーションは<b>20点</b>あります。黄色い点を目で見てタップ、を繰り返します。<br>
+    精度優先で、キャリブレーションは<b>20点</b>あります。黄色い点が順番に出るので、<b>目で追うだけ</b>で自動で進みます。<br>
     終わると視線カーソルが動き、ボタンを<b>1.5秒見つめる</b>と押せます。
   </p>
   <button class="bigbtn" id="startCam">カメラで開始</button>
@@ -128,7 +128,7 @@
 </div>
 
 <div class="overlay hidden" id="calib">
-  <div id="calibMsg">黄色い点を見て、タップ</div>
+  <div id="calibMsg">黄色い点を目で追ってください</div>
   <div id="calibSub">頭は固定、目だけで見る（<span id="count">1</span> / 20）</div>
   <div id="point"></div>
 </div>
@@ -369,8 +369,9 @@ function showPoint() {
   el.style.left = (p.fx*innerWidth)+"px";
   el.style.top = (p.fy*innerHeight)+"px";
   $("count").textContent = pointIndex+1;
-  $("calibMsg").textContent = "黄色い点を見て、タップ";
+  $("calibMsg").textContent = "黄色い点を目で追ってください";
   $("calibSub").innerHTML = `頭は固定、目だけで見る（<span id="count">${pointIndex+1}</span> / 20）`;
+  runPoint();
 }
 async function collectSamples(ms) {
   const feats = [];
@@ -394,17 +395,25 @@ function summarize(feats) {
   for (const k of keys) f[k] = median(use.map(s=>s[k]));
   return f;
 }
-$("point").addEventListener("click", async () => {
-  if (collecting) return;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let pointToken = 0;
+async function runPoint() {
+  const token = ++pointToken;
+  // 点が移動したら、視線が落ち着くまで待ってから自動で計測する（タップ不要）
+  await sleep(750);
+  if (token !== pointToken) return;
   collecting = true;
   const el = $("point");
   el.classList.add("collecting");
   $("calibMsg").textContent = "そのまま見続けて…";
   const feats = await collectSamples(1300);
   collecting = false;
+  if (token !== pointToken) return;
   if (feats.length < 8) {
-    $("calibMsg").textContent = "顔が読めていません。顔をカメラへ向けて再タップ";
+    $("calibMsg").textContent = "顔が読めていません。カメラに顔を向けてください";
     el.classList.remove("collecting");
+    await sleep(900);
+    if (token === pointToken) runPoint();
     return;
   }
   if (mode === "calib") {
@@ -420,8 +429,7 @@ $("point").addEventListener("click", async () => {
   } else if (mode === "test") {
     finishTestPoint(feats);
   }
-});
-
+}
 /* ---------- 精度テスト（5点） ---------- */
 const TEST_POINTS = [
   {fx:0.5,fy:0.5},{fx:0.15,fy:0.18},{fx:0.85,fy:0.18},
@@ -438,8 +446,9 @@ function showTestPoint() {
   el.className = "test"; el.id = "point";
   el.style.left = (p.fx*innerWidth)+"px";
   el.style.top = (p.fy*innerHeight)+"px";
-  $("calibMsg").textContent = "青い点を見て、タップ（精度テスト）";
+  $("calibMsg").textContent = "青い点を目で追ってください（精度テスト）";
   $("calibSub").textContent = `${testIndex+1} / 5`;
+  runPoint();
 }
 function finishTestPoint(feats) {
   const p = TEST_POINTS[testIndex];
