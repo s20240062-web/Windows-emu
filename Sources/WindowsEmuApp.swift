@@ -6,7 +6,7 @@ struct WindowsEmuApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            DesktopView()
                 .environmentObject(store)
         }
     }

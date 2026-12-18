@@ -19,8 +19,10 @@ iPhone / iPad 向け Windows エミュレータ（Swift / SwiftUI、IPA は GitH
   シフト、乗除算、IN/OUT フック、割り込みフック）。286 以降は未実装で遭遇時に停止
 - `Sources/PC.swift` — IBM PC 骨格（80x25 テキスト画面、INT 10h/16h/19h/1Ah の
   BIOS HLE、ブートセクタ形式テスト ROM）
-- `Sources/ContentView.swift` — VM ライブラリ、ディスク取り込み、テスト ROM 実行ボタン
-  （画面に `Hello, 8086!` が出ればコア動作確認）
+- `Sources/DesktopView.swift` — Windows 95 風デスクトップ・シェル（起動直後の画面。
+  アイコン、ドラッグできるウィンドウ、タスクバー、スタートメニュー、メモ帳等）。
+  エミュレータコアは「Windows-emu」ウィンドウからテスト ROM 実行で確認できる
+- `Sources/ContentView.swift` — VM ライブラリ、ディスク取り込み（旧画面）
 - `build.yml` — XcodeGen → 署名なしビルド → IPA → Release（Relic Keep と同じ方式）
 
 Swift はローカル未コンパイル（VM にツールチェーンなし）。確認は GitHub ビルド。
