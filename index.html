@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>手で触れるクッション</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    font-family: -apple-system, "Hiragino Sans", sans-serif;
+    background: #1a2436; color: #fff; touch-action: none;
+    user-select: none; -webkit-user-select: none;
+  }
+  #scene { position: fixed; inset: 0; display: block; }
+  #hud {
+    position: fixed; top: 14px; left: 0; right: 0; text-align: center;
+    font-size: 20px; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,.55);
+    pointer-events: none; z-index: 10;
+  }
+  #bar {
+    position: fixed; left: 0; right: 0; bottom: 0; height: 68px; z-index: 10;
+    display: flex; align-items: center; justify-content: center; gap: 12px;
+    background: rgba(8,14,26,.72);
+  }
+  .ctl {
+    height: 48px; min-width: 118px; padding: 0 18px; border-radius: 12px;
+    border: 2px solid rgba(255,255,255,.35); background: rgba(255,255,255,.12);
+    color: #fff; font-size: 17px; font-weight: 700; cursor: pointer;
+  }
+  #camWrap {
+    position: fixed; right: 14px; bottom: 82px; width: 190px; z-index: 9;
+    border-radius: 12px; overflow: hidden; display: none; background: #000;
+    box-shadow: 0 8px 28px rgba(0,0,0,.45); opacity: .92;
+  }
+  #cam { width: 100%; display: block; transform: scaleX(-1); }
+  #status {
+    position: fixed; left: 14px; bottom: 82px; z-index: 9; display: none;
+    background: rgba(8,14,26,.78); border-radius: 10px; padding: 9px 13px;
+    font-size: 14px; line-height: 1.55; white-space: pre-line;
+  }
+  .overlay {
+    position: fixed; inset: 0; z-index: 50; padding: 32px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+    background: rgba(8,14,26,.9);
+  }
+  .overlay h1 { font-size: 40px; margin: 0; }
+  .overlay p { font-size: 19px; line-height: 1.85; margin: 0; max-width: 840px; color: #d7e6fa; }
+  .bigbtn {
+    font-size: 23px; font-weight: 700; padding: 19px 48px; border-radius: 14px;
+    border: none; background: #0a64c8; color: #fff; cursor: pointer;
+  }
+  .bigbtn.secondary { background: rgba(255,255,255,.16); font-size: 18px; padding: 14px 32px; }
+  #err { color: #ffb4b4; font-size: 16px; min-height: 24px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="hud">手をかざしてクッションを触ってみて</div>
+<div id="bar">
+  <button class="ctl" id="colorBtn">クッション色替え</button>
+  <button class="ctl" id="addBtn">物を追加</button>
+  <button class="ctl" id="resetBtn">リセット</button>
+  <button class="ctl" id="skelBtn">手の骨格: ON</button>
+</div>
+<div id="camWrap"><video id="cam" playsinline muted></video></div>
+<div id="status"></div>
+
+<div class="overlay" id="start">
+  <h1>🖐 手で触れるクッション</h1>
+  <p>
+    iPadを<b>横向き</b>にして、前面カメラに手をかざしてください。<br>
+    指や手のひらでクッションを<b>押す・撫でる・叩く</b>と、へこんで跳ね返ります。<br>
+    <b>親指と人差し指で摘む</b>と、クッションや物を掴んで持ち上げたり、投げたりできます。
+  </p>
+  <button class="bigbtn" id="startCam">カメラで開始</button>
+  <button class="bigbtn secondary" id="startSim">カメラなしで試す（指／マウス）</button>
+  <div id="err"></div>
+</div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+const canvas = $("scene"), ctx = canvas.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  layoutCushion(false);
+}
+addEventListener("resize", resize);
+
+/* ================= クッション（ソフトボディ） =================
+   格子状の質点＋バネ。手のランドマークが円形コライダーになって
+   質点を押しのけ、へこみ量(dent)が陰影になる。 */
+const NX = 16, NY = 16;
+let points = [], springs = [];
+let cushion = { cx:0, cy:0, halfW:200, halfH:170, colorIndex:0 };
+const CUSHION_COLORS = [
+  { base:[244,162,140], dark:[196,105,84],  light:[255,205,188], seam:"rgba(160,70,50,.45)" },
+  { base:[140,196,230], dark:[84,140,190],  light:[198,232,250], seam:"rgba(50,100,150,.45)" },
+  { base:[168,220,170], dark:[105,175,115], light:[216,246,214], seam:"rgba(70,135,80,.45)" },
+  { base:[250,214,140], dark:[215,165,80],  light:[255,240,198], seam:"rgba(175,125,45,.45)" },
+];
+function layoutCushion(reset = true) {
+  cushion.halfW = Math.min(W, H) * 0.34;
+  cushion.halfH = Math.min(W, H) * 0.29;
+  if (reset || !points.length) {
+    cushion.cx = W * 0.5; cushion.cy = H * 0.47;
+    buildMesh();
+  }
+}
+function restPos(i, j) {
+  const u = i/(NX-1)*2-1, v = j/(NY-1)*2-1;
+  // 超楕円マッピングで角の丸いクッション形にする
+  const rx = Math.sign(u) * Math.pow(Math.abs(u), 0.72);
+  const ry = Math.sign(v) * Math.pow(Math.abs(v), 0.72);
+  return { x: cushion.cx + rx*cushion.halfW, y: cushion.cy + ry*cushion.halfH };
+}
+function buildMesh() {
+  points = [];
+  for (let j=0;j<NY;j++) for (let i=0;i<NX;i++) {
+    const r = restPos(i,j);
+    points.push({ x:r.x, y:r.y, vx:0, vy:0, rx:r.x-cushion.cx, ry:r.y-cushion.cy, dent:0 });
+  }
+  springs = [];
+  const idx = (i,j)=>j*NX+i;
+  const addSpring = (a,b,k) => {
+    const pa=points[a], pb=points[b];
+    springs.push({ a, b, rest: Math.hypot(pb.x-pa.x, pb.y-pa.y), k });
+  };
+  for (let j=0;j<NY;j++) for (let i=0;i<NX;i++) {
+    if (i<NX-1) addSpring(idx(i,j), idx(i+1,j), 0.55);
+    if (j<NY-1) addSpring(idx(i,j), idx(i,j+1), 0.55);
+    if (i<NX-1 && j<NY-1) {
+      addSpring(idx(i,j), idx(i+1,j+1), 0.3);
+      addSpring(idx(i+1,j), idx(i,j+1), 0.3);
+    }
+  }
+}
+let cushionVel = { x:0, y:0 };
+let grab = null; // {type:"cushion"|"object", hand, obj?, offsetX, offsetY, x, y, vx, vy}
+
+function stepCushion(dt) {
+  const sub = 2, sdt = dt/sub;
+  for (let s=0;s<sub;s++) {
+    // バネ
+    for (const sp of springs) {
+      const a=points[sp.a], b=points[sp.b];
+      let dx=b.x-a.x, dy=b.y-a.y;
+      const d=Math.hypot(dx,dy)||1e-6;
+      const f=(d-sp.rest)/d*sp.k*60*sdt;
+      dx*=f; dy*=f;
+      a.vx+=dx; a.vy+=dy; b.vx-=dx; b.vy-=dy;
+    }
+    for (const p of points) {
+      // 形への復元（クッションの張り）
+      const tx=cushion.cx+p.rx, ty=cushion.cy+p.ry;
+      p.vx += (tx-p.x)*7.5*sdt;
+      p.vy += (ty-p.y)*7.5*sdt;
+      p.vx *= 0.90; p.vy *= 0.90;
+      p.x += p.vx*sdt*8; p.y += p.vy*sdt*8;
+      p.dent *= 0.92;
+    }
+    collideHands();
+    collideObjectsWithCushion();
+  }
+  // クッション全体の移動（掴んで投げる）
+  if (grab && grab.type==="cushion") {
+    const tx=grab.x-grab.offsetX, ty=grab.y-grab.offsetY;
+    cushionVel.x = (tx-cushion.cx)*0.35;
+    cushionVel.y = (ty-cushion.cy)*0.35;
+    cushion.cx += cushionVel.x; cushion.cy += cushionVel.y;
+  } else {
+    cushion.cx += cushionVel.x; cushion.cy += cushionVel.y;
+    cushionVel.x *= 0.94; cushionVel.y *= 0.94;
+    // 画面中央へゆっくり戻る
+    cushion.cx += (W*0.5-cushion.cx)*0.008;
+    cushion.cy += (H*0.47-cushion.cy)*0.008;
+  }
+  cushion.cx = clamp(cushion.cx, cushion.halfW*0.6, W-cushion.halfW*0.6);
+  cushion.cy = clamp(cushion.cy, cushion.halfH*0.7, H-110-cushion.halfH*0.5);
+}
+
+/* ================= 手コライダー ================= */
+let hands = [];       // [{pts:[{x,y,r,vx,vy}], pinch:{x,y,active}, id}]
+let showSkeleton = true;
+const FINGERTIPS = [4,8,12,16,20];
+const PALM = [0,5,9,13,17];
+function collideHands() {
+  for (const hand of hands) {
+    for (const c of hand.pts) {
+      for (const p of points) {
+        const dx=p.x-c.x, dy=p.y-c.y;
+        const d2=dx*dx+dy*dy;
+        if (d2 < c.r*c.r && d2 > 0.01) {
+          const d=Math.sqrt(d2), push=(c.r-d)/d;
+          p.x += dx*push*0.85; p.y += dy*push*0.85;
+          p.vx += c.vx*0.012 + dx*push*0.6;
+          p.vy += c.vy*0.012 + dy*push*0.6;
+          p.dent = Math.min(1, p.dent + (1-d/c.r)*0.55);
+        }
+      }
+    }
+  }
+}
+
+/* ================= 物（掴めるオブジェクト） ================= */
+let objects = [];
+const OBJECT_KINDS = [
+  { glyph:"🍎", r:44 }, { glyph:"⚽", r:50 }, { glyph:"🧸", r:54 },
+  { glyph:"🍊", r:42 }, { glyph:"🎾", r:40 }, { glyph:"🍩", r:46 },
+];
+function addObject(kind) {
+  const k = kind || OBJECT_KINDS[objects.length % OBJECT_KINDS.length];
+  objects.push({
+    glyph:k.glyph, r:k.r,
+    x: W*(0.2+Math.random()*0.6), y: 90,
+    vx:(Math.random()-0.5)*120, vy:0, angle:0, va:0, heldBy:null,
+  });
+}
+function stepObjects(dt) {
+  const floorY = H - 68;
+  for (const o of objects) {
+    if (o.heldBy !== null && grab && grab.type==="object" && grab.obj===o) {
+      o.vx = (grab.x-o.x)*14; o.vy = (grab.y-o.y)*14;
+      o.x += (grab.x-o.x)*0.45; o.y += (grab.y-o.y)*0.45;
+      o.va *= 0.9;
+    } else {
+      o.vy += 1500*dt;
+      o.x += o.vx*dt; o.y += o.vy*dt;
+      o.angle += o.va*dt;
+      o.vx *= 0.995;
+    }
+    // 床・壁
+    if (o.y+o.r > floorY) {
+      o.y = floorY-o.r;
+      if (Math.abs(o.vy) > 140) o.vy *= -0.45; else o.vy = 0;
+      o.vx *= 0.86; o.va = o.vx/o.r;
+    }
+    if (o.x-o.r < 0) { o.x=o.r; o.vx=Math.abs(o.vx)*0.6; }
+    if (o.x+o.r > W) { o.x=W-o.r; o.vx=-Math.abs(o.vx)*0.6; }
+    if (o.y-o.r < 0) { o.y=o.r; o.vy=Math.abs(o.vy)*0.4; }
+  }
+  // 物同士
+  for (let i=0;i<objects.length;i++) for (let j=i+1;j<objects.length;j++) {
+    const a=objects[i], b=objects[j];
+    const dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy), min=a.r+b.r;
+    if (d>0.01 && d<min) {
+      const push=(min-d)/d*0.5;
+      a.x-=dx*push; a.y-=dy*push; b.x+=dx*push; b.y+=dy*push;
+      const rvx=b.vx-a.vx, rvy=b.vy-a.vy;
+      const imp=(rvx*dx+rvy*dy)/d*0.6;
+      a.vx+=dx/d*imp; a.vy+=dy/d*imp; b.vx-=dx/d*imp; b.vy-=dy/d*imp;
+    }
+  }
+}
+function collideObjectsWithCushion() {
+  for (const o of objects) {
+    // 物がクッションを押す／クッションが物を押し返す
+    let contact = false;
+    for (const p of points) {
+      const dx=p.x-o.x, dy=p.y-o.y;
+      const d2=dx*dx+dy*dy, rr=o.r*0.92;
+      if (d2 < rr*rr && d2 > 0.01) {
+        const d=Math.sqrt(d2), push=(rr-d)/d;
+        p.x += dx*push*0.5; p.y += dy*push*0.5;
+        p.dent = Math.min(1, p.dent + (1-d/rr)*0.4);
+        contact = true;
+      }
+    }
+    if (contact && o.heldBy===null) {
+      // クッションの反発で物が少し跳ねる
+      const dx=o.x-cushion.cx, dy=o.y-cushion.cy;
+      const d=Math.hypot(dx,dy)||1;
+      o.vx += dx/d*260*0.016; o.vy += dy/d*260*0.016 - 30*0.016;
+      o.vx *= 0.96; o.vy *= 0.96;
+    }
+  }
+}
+
+/* ================= 摘む・掴む判定 ================= */
+function updateGrab() {
+  // 既存の掴みを更新
+  if (grab) {
+    const hand = hands.find(h=>h.id===grab.hand);
+    if (!hand || !hand.pinch.active) {
+      // 離した: 投げる
+      if (grab.type==="cushion") {
+        cushionVel.x = grab.vx*0.016; cushionVel.y = grab.vy*0.016;
+      } else if (grab.obj) {
+        grab.obj.vx = grab.vx; grab.obj.vy = grab.vy;
+        grab.obj.va = grab.vx/grab.obj.r;
+        grab.obj.heldBy = null;
+      }
+      grab = null;
+      $("hud").textContent = "手をかざしてクッションを触ってみて";
+    } else {
+      grab.vx = (hand.pinch.x-grab.x)*8;
+      grab.vy = (hand.pinch.y-grab.y)*8;
+      grab.x = hand.pinch.x; grab.y = hand.pinch.y;
+      return;
+    }
+  }
+  // 新しい掴み
+  for (const hand of hands) {
+    if (!hand.pinch.active) continue;
+    const px=hand.pinch.x, py=hand.pinch.y;
+    // 物を優先
+    let best=null, bestD=1e9;
+    for (const o of objects) {
+      const d=Math.hypot(o.x-px,o.y-py);
+      if (d < o.r+36 && d<bestD) { best=o; bestD=d; }
+    }
+    if (best) {
+      best.heldBy = hand.id;
+      grab = { type:"object", hand:hand.id, obj:best, x:px, y:py, vx:0, vy:0 };
+      $("hud").textContent = `${best.glyph} を掴んでいます。離すと落とせます`;
+      return;
+    }
+    // クッション
+    if (Math.abs(px-cushion.cx) < cushion.halfW+30 &&
+        Math.abs(py-cushion.cy) < cushion.halfH+30) {
+      grab = { type:"cushion", hand:hand.id, x:px, y:py, vx:0, vy:0,
+               offsetX:px-cushion.cx, offsetY:py-cushion.cy };
+      $("hud").textContent = "クッションを掴んでいます。引っ張って離すと投げられます";
+      return;
+    }
+  }
+}
+
+/* ================= 描画 ================= */
+function shade(c, k) {
+  return `rgb(${clamp(c[0]*k,0,255)|0},${clamp(c[1]*k,0,255)|0},${clamp(c[2]*k,0,255)|0})`;
+}
+function draw() {
+  // 背景
+  const bg = ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,"#24334d"); bg.addColorStop(0.72,"#1a2436"); bg.addColorStop(1,"#141c2b");
+  ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
+  // 床
+  ctx.fillStyle = "rgba(255,255,255,.06)";
+  ctx.fillRect(0, H-68, W, 68);
+  ctx.fillStyle = "rgba(255,255,255,.14)";
+  ctx.fillRect(0, H-68, W, 2);
+
+  drawCushion();
+  // 物
+  for (const o of objects) {
+    ctx.save();
+    ctx.translate(o.x,o.y); ctx.rotate(o.angle);
+    ctx.font = `${o.r*1.7}px sans-serif`;
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    ctx.shadowColor="rgba(0,0,0,.4)"; ctx.shadowBlur=14; ctx.shadowOffsetY=6;
+    ctx.fillText(o.glyph,0,4);
+    ctx.restore();
+  }
+  if (showSkeleton) drawHands();
+}
+function drawCushion() {
+  const col = CUSHION_COLORS[cushion.colorIndex];
+  // 影
+  ctx.save();
+  ctx.fillStyle = "rgba(0,0,0,.35)";
+  ctx.beginPath();
+  ctx.ellipse(cushion.cx, cushion.cy+cushion.halfH+34,
+              cushion.halfW*0.92, 30, 0, 0, Math.PI*2);
+  ctx.filter = "blur(10px)";
+  ctx.fill();
+  ctx.restore();
+
+  const idx=(i,j)=>j*NX+i;
+  // メッシュ（三角形ごとに、へこみと圧縮で陰影）
+  for (let j=0;j<NY-1;j++) for (let i=0;i<NX-1;i++) {
+    const quad=[points[idx(i,j)],points[idx(i+1,j)],points[idx(i+1,j+1)],points[idx(i,j+1)]];
+    const dent=(quad[0].dent+quad[1].dent+quad[2].dent+quad[3].dent)/4;
+    const u=i/(NX-1), v=j/(NY-1);
+    // 中央が膨らんで明るく、縁が暗い
+    const bulge=1-Math.pow(Math.abs(u-0.5)*2,2)*0.16-Math.pow(Math.abs(v-0.5)*2,2)*0.16;
+    const k=bulge*(1-dent*0.42);
+    ctx.fillStyle = shade(col.base, k);
+    ctx.beginPath();
+    ctx.moveTo(quad[0].x,quad[0].y);
+    ctx.lineTo(quad[1].x,quad[1].y);
+    ctx.lineTo(quad[2].x,quad[2].y);
+    ctx.lineTo(quad[3].x,quad[3].y);
+    ctx.closePath(); ctx.fill();
+  }
+  // 縫い目（格子線を薄く）
+  ctx.strokeStyle = col.seam; ctx.lineWidth = 2;
+  for (const i of [4,8,12]) {
+    ctx.beginPath();
+    for (let j=0;j<NY;j++) {
+      const p=points[idx(i,j)];
+      j===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y);
+    }
+    ctx.stroke();
+  }
+  for (const j of [4,8,12]) {
+    ctx.beginPath();
+    for (let i=0;i<NX;i++) {
+      const p=points[idx(i,j)];
+      i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y);
+    }
+    ctx.stroke();
+  }
+  // ボタン（タフティング）
+  for (const i of [4,8,12]) for (const j of [4,8,12]) {
+    const p=points[idx(i,j)];
+    ctx.fillStyle = shade(col.dark, 0.92-p.dent*0.3);
+    ctx.beginPath(); ctx.arc(p.x,p.y,9,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.35)";
+    ctx.beginPath(); ctx.arc(p.x-3,p.y-3,3.4,0,Math.PI*2); ctx.fill();
+  }
+  // 外周パイピング
+  ctx.strokeStyle = shade(col.dark, 1.0); ctx.lineWidth = 7; ctx.lineJoin="round";
+  ctx.beginPath();
+  const boundary=[];
+  for (let i=0;i<NX;i++) boundary.push(points[idx(i,0)]);
+  for (let j=1;j<NY;j++) boundary.push(points[idx(NX-1,j)]);
+  for (let i=NX-2;i>=0;i--) boundary.push(points[idx(i,NY-1)]);
+  for (let j=NY-2;j>=1;j--) boundary.push(points[idx(0,j)]);
+  boundary.forEach((p,n)=> n===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+  ctx.closePath(); ctx.stroke();
+}
+const HAND_CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17],
+];
+function drawHands() {
+  for (const hand of hands) {
+    ctx.strokeStyle="rgba(120,220,255,.75)"; ctx.lineWidth=3; ctx.lineCap="round";
+    for (const [a,b] of HAND_CONNECTIONS) {
+      const pa=hand.raw[a], pb=hand.raw[b];
+      ctx.beginPath(); ctx.moveTo(pa.x,pa.y); ctx.lineTo(pb.x,pb.y); ctx.stroke();
+    }
+    for (let i=0;i<21;i++) {
+      const p=hand.raw[i];
+      ctx.fillStyle = FINGERTIPS.includes(i) ? "#ffd166" : "rgba(255,255,255,.9)";
+      ctx.beginPath(); ctx.arc(p.x,p.y,FINGERTIPS.includes(i)?7:4.5,0,Math.PI*2); ctx.fill();
+    }
+    if (hand.pinch.active) {
+      ctx.strokeStyle="#ffd166"; ctx.lineWidth=4;
+      ctx.beginPath(); ctx.arc(hand.pinch.x,hand.pinch.y,26,0,Math.PI*2); ctx.stroke();
+    }
+  }
+}
+
+/* ================= メインループ ================= */
+let mode = "idle"; // idle | cam | sim
+let lastT = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = clamp((now-lastT)/1000, 0.001, 0.033);
+  lastT = now;
+  if (mode !== "idle") {
+    updateGrab();
+    stepCushion(dt);
+    stepObjects(dt);
+  }
+  draw();
+}
+resize();
+addObject(OBJECT_KINDS[0]); addObject(OBJECT_KINDS[1]); addObject(OBJECT_KINDS[2]);
+requestAnimationFrame(frame);
+
+$("colorBtn").addEventListener("click", () => {
+  cushion.colorIndex = (cushion.colorIndex+1) % CUSHION_COLORS.length;
+});
+$("addBtn").addEventListener("click", () => addObject());
+$("resetBtn").addEventListener("click", () => {
+  objects = []; grab = null; cushionVel = {x:0,y:0};
+  layoutCushion(true);
+  addObject(OBJECT_KINDS[0]); addObject(OBJECT_KINDS[1]); addObject(OBJECT_KINDS[2]);
+});
+$("skelBtn").addEventListener("click", e => {
+  showSkeleton = !showSkeleton;
+  e.currentTarget.textContent = `手の骨格: ${showSkeleton?"ON":"OFF"}`;
+});
+
+/* ================= カメラ + MediaPipe HandLandmarker ================= */
+let landmarker = null;
+const video = $("cam");
+let lastVideoTime = -1;
+let prevHandPts = {};   // 速度計算用
+let fpsCount=0, fpsShown=0, fpsTime=performance.now();
+
+async function startCamera() {
+  const err = $("err");
+  err.textContent = "モデルを読み込み中…";
+  try {
+    const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+    const fileset = await vision.FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const opts = delegate => ({
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        delegate,
+      },
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    });
+    try { landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts("GPU")); }
+    catch { landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts("CPU")); }
+    err.textContent = "カメラを起動中…";
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode:"user", width:{ideal:1280}, height:{ideal:720},
+               frameRate:{ideal:30} },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    $("start").classList.add("hidden");
+    $("camWrap").style.display = "block";
+    $("status").style.display = "block";
+    mode = "cam";
+    requestAnimationFrame(detectLoop);
+  } catch (e) {
+    err.textContent = "起動失敗: " + (e.message||e) + "（カメラ許可とHTTPSを確認）";
+  }
+}
+
+function detectLoop(now) {
+  requestAnimationFrame(detectLoop);
+  if (!landmarker || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const res = landmarker.detectForVideo(video, now);
+  const newHands = [];
+  if (res.landmarks) {
+    res.landmarks.forEach((lm, hi) => {
+      // 鏡像にして画面座標へ
+      const raw = lm.map(p => ({ x:(1-p.x)*W, y:p.y*H }));
+      const prev = prevHandPts[hi] || raw;
+      const pts = raw.map((p,i) => ({
+        x:p.x, y:p.y,
+        r: FINGERTIPS.includes(i) ? 40 : PALM.includes(i) ? 58 : 32,
+        vx:(p.x-prev[i].x)*30, vy:(p.y-prev[i].y)*30,
+      }));
+      prevHandPts[hi] = raw;
+      // 摘む判定: 親指先(4)と人差し指先(8)の距離。手の大きさで正規化
+      const handSize = Math.hypot(raw[0].x-raw[9].x, raw[0].y-raw[9].y) || 1;
+      const pinchDist = Math.hypot(raw[4].x-raw[8].x, raw[4].y-raw[8].y);
+      const wasActive = hands[hi] && hands[hi].pinch.active;
+      const threshold = wasActive ? 0.42 : 0.30;   // ヒステリシス
+      newHands.push({
+        id: hi, raw, pts,
+        pinch: {
+          x:(raw[4].x+raw[8].x)/2, y:(raw[4].y+raw[8].y)/2,
+          active: pinchDist/handSize < threshold,
+        },
+      });
+    });
+  }
+  hands = newHands;
+  fpsCount++;
+  if (now-fpsTime>1000) { fpsShown=fpsCount; fpsCount=0; fpsTime=now; }
+  $("status").textContent =
+    `手: ${hands.length}  ${fpsShown}fps\n` +
+    (hands.some(h=>h.pinch.active) ? "摘んでいます" : "親指と人差し指で摘むと掴めます");
+}
+
+/* ================= シミュレーション（指／マウス） ================= */
+function startSim() {
+  mode = "sim";
+  $("start").classList.add("hidden");
+  $("status").style.display = "block";
+  $("status").textContent = "シミュレーション: 指／マウスが手の代わり\n押しながら動かすと掴めます";
+  let down = false, px = W/2, py = H/2, pvx = 0, pvy = 0;
+  const update = () => {
+    const raw = Array.from({length:21},()=>({x:px,y:py}));
+    raw[4] = {x:px-14,y:py}; raw[8] = {x:px+14,y:py};
+    hands = [{
+      id: 0, raw,
+      pts: [{x:px,y:py,r:62,vx:pvx,vy:pvy}],
+      pinch: { x:px, y:py, active:down },
+    }];
+  };
+  const move = e => {
+    const t = e.touches ? e.touches[0] : e;
+    pvx = (t.clientX-px)*30; pvy = (t.clientY-py)*30;
+    px = t.clientX; py = t.clientY;
+    update();
+  };
+  addEventListener("pointermove", move);
+  addEventListener("touchmove", move, {passive:true});
+  addEventListener("pointerdown", e => { down=true; move(e); });
+  addEventListener("pointerup", () => { down=false; update(); });
+  update();
+}
+$("startCam").addEventListener("click", startCamera);
+$("startSim").addEventListener("click", startSim);
+</script>
+</body>
+</html>
