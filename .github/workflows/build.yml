@@ -1,0 +1,132 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: 前提チェック（Sourcesの配置確認）
+        run: |
+          ls Sources/*.swift || { echo "::error::リポジトリ直下に Sources/ フォルダと .swift ファイルがありません"; exit 1; }
+          echo "Swiftファイル一覧:"; ls -1 Sources/*.swift
+      - name: アイコン生成
+        run: |
+          python3 - <<'PY'
+          import zlib, struct, os, json, math
+          N = 1024
+          def clamp(v, a=0.0, b=1.0): return a if v < a else b if v > b else v
+          rows = []
+          for y in range(N):
+              row = bytearray(b'\0')
+              for x in range(N):
+                  t = (x + y) / (2 * N)
+                  # 青のグラデーション背景
+                  r = int(10 + 30 * t); g = int(60 + 90 * t); b = int(160 + 95 * t)
+                  # 中央の4枚窓（白）
+                  cx, cy = x - 512, y - 512
+                  if abs(cx) < 260 and abs(cy) < 260 and abs(cx) > 14 and abs(cy) > 14:
+                      # 遠近っぽく左側を少し暗く
+                      shade = 0.85 + 0.15 * (cx + 260) / 520
+                      r = int(245 * shade); g = int(250 * shade); b = int(255 * shade)
+                  row += bytes((r, g, b))
+              rows.append(bytes(row))
+          raw = b''.join(rows)
+          def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t+d))
+          p = 'Sources/Assets.xcassets/AppIcon.appiconset/'
+          os.makedirs(p, exist_ok=True)
+          open(p+'icon.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', N, N, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+          json.dump({"images": [{"filename": "icon.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}], "info": {"version": 1, "author": "xcode"}}, open(p+'Contents.json', 'w'))
+          PY
+      - name: プロジェクト生成
+        run: |
+          XG_VER=2.42.0
+          if curl -fsSL -o xg.zip "https://github.com/yonaskolb/XcodeGen/releases/download/$XG_VER/xcodegen.zip"; then
+            unzip -q xg.zip -d xg
+            XCG=$(find xg -name xcodegen -type f | head -1)
+            chmod +x "$XCG"
+          else
+            echo "::warning::XcodeGen $XG_VER の取得に失敗。brewの最新版を使います"
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            XCG=xcodegen
+          fi
+          "$XCG" --version
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
+          [ -n "$OWNER" ] || OWNER=windowsemu
+          BUILD=${{ github.run_number }}
+          cat > project.yml <<EOF
+          name: WindowsEmu
+          options:
+            bundleIdPrefix: com.$OWNER
+          targets:
+            WindowsEmu:
+              type: application
+              platform: iOS
+              deploymentTarget: "17.0"
+              sources: [Sources]
+              scheme: {}
+              info:
+                path: Info.plist
+                properties:
+                  CFBundleDisplayName: Windows-emu
+                  CFBundleDevelopmentRegion: ja
+                  UILaunchScreen: {}
+                  UIRequiresFullScreen: true
+                  UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortrait]
+                  UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown]
+              settings:
+                SWIFT_VERSION: "5.0"
+                TARGETED_DEVICE_FAMILY: "1,2"
+                ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                MARKETING_VERSION: "0.1"
+                CURRENT_PROJECT_VERSION: "$BUILD"
+          EOF
+          "$XCG" generate
+      - name: ビルド
+        run: |
+          set -o pipefail
+          xcodebuild -project WindowsEmu.xcodeproj -scheme WindowsEmu -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log || {
+            echo "::error::ビルド失敗。Actionsの Artifacts の build-log を確認してください"
+            grep "error:" build.log | sort -u | head -60
+            exit 1; }
+      - name: ビルドログを保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+      - name: IPA作成
+        run: |
+          ls build/Build/Products/Release-iphoneos/
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/WindowsEmu.app Payload/
+          zip -qr WindowsEmu.ipa Payload
+          shasum -a 256 WindowsEmu.ipa | cut -d' ' -f1 > sha256.txt
+      - name: IPAを保存
+        uses: actions/upload-artifact@v4
+        with:
+          name: WindowsEmu-ipa
+          path: WindowsEmu.ipa
+      - name: リリース公開
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ github.run_number }}.${{ github.run_attempt }}"
+          SHA=$(cat sha256.txt)
+          gh release create "$TAG" WindowsEmu.ipa \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Windows-emu $TAG" --notes "SHA256: $SHA"
