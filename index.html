@@ -3,403 +3,492 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>視線コントロール試作</title>
+<title>視線判定 試作</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
-    margin: 0; padding: 0; width: 100%; height: 100%;
-    overflow: hidden; font-family: -apple-system, "Hiragino Sans", sans-serif;
-    background: #0b1e3a; color: #fff; touch-action: none;
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    font-family: -apple-system, "Hiragino Sans", sans-serif;
+    background: #0e1a2b; color: #fff; touch-action: none;
     user-select: none; -webkit-user-select: none;
   }
-  /* ---------- メイン画面 ---------- */
-  #stage {
-    position: fixed; inset: 0;
-    background: linear-gradient(150deg, #10233f, #173a63 55%, #0d2a4d);
+  #stage { position: fixed; inset: 0; background: linear-gradient(150deg, #10233f, #173a63 55%, #0d2a4d); }
+  #grid {
+    position: absolute; inset: 70px 40px 110px;
+    display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(2, 1fr);
+    gap: 22px;
   }
-  #icons {
-    position: absolute; top: 28px; left: 28px;
-    display: grid; grid-template-columns: repeat(2, 132px); gap: 18px;
+  .target {
+    border-radius: 20px; border: 3px solid rgba(255,255,255,.25);
+    background: rgba(255,255,255,.10);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    font-size: 30px; font-weight: 700; cursor: pointer;
   }
-  .icon {
-    height: 128px; border-radius: 16px; cursor: pointer;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-    background: rgba(255,255,255,.14); border: 2px solid transparent;
-    backdrop-filter: blur(6px); transition: background .15s, border-color .15s;
+  .target .glyph { font-size: 64px; }
+  .target.gazed { background: rgba(255,255,255,.34); border-color: #fff; }
+  .target.hit { background: #1f9d63; border-color: #fff; }
+  #message {
+    position: absolute; top: 18px; left: 0; right: 0; text-align: center;
+    font-size: 24px; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,.5);
   }
-  .icon .glyph { font-size: 52px; line-height: 1; }
-  .icon .label { font-size: 17px; font-weight: 600; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
-  .icon.gazed { background: rgba(255,255,255,.38); border-color: rgba(255,255,255,.9); }
-
-  #window {
-    position: absolute; left: 50%; top: 44%; transform: translate(-50%,-50%) scale(.92);
-    width: min(640px, 72vw); border-radius: 14px; overflow: hidden;
-    background: rgba(250,251,253,.97); color: #14202e;
-    box-shadow: 0 24px 70px rgba(0,20,60,.45);
-    opacity: 0; pointer-events: none; transition: opacity .22s, transform .22s;
-  }
-  #window.open { opacity: 1; transform: translate(-50%,-50%) scale(1); pointer-events: auto; }
-  #window .titlebar {
-    height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 18px;
-    background: #eef2f8; font-weight: 600; font-size: 17px;
-  }
-  #window .titlebar .spacer { flex: 1; }
-  #closeBtn {
-    width: 64px; height: 48px; border: none; background: transparent;
-    font-size: 20px; cursor: pointer; color: #14202e;
-  }
-  #closeBtn.gazed { background: #e81123; color: #fff; }
-  #window .body { padding: 26px 30px 34px; font-size: 19px; line-height: 1.7; }
-  #window .body .big { font-size: 30px; font-weight: 700; margin-bottom: 8px; }
-
-  #controlbar {
-    position: absolute; left: 0; right: 0; bottom: 0; height: 64px;
-    background: rgba(240,245,252,.72); backdrop-filter: blur(18px);
+  #bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 76px;
     display: flex; align-items: center; justify-content: center; gap: 14px;
-    color: #14202e;
+    background: rgba(6,16,32,.75);
   }
-  .ctlbtn {
-    height: 48px; min-width: 92px; padding: 0 18px; border-radius: 10px;
-    border: 2px solid transparent; background: rgba(255,255,255,.55);
-    font-size: 17px; font-weight: 600; color: #14202e; cursor: pointer;
+  .ctl {
+    height: 54px; min-width: 130px; padding: 0 20px; border-radius: 12px;
+    border: 2px solid rgba(255,255,255,.35); background: rgba(255,255,255,.12);
+    color: #fff; font-size: 18px; font-weight: 700; cursor: pointer;
   }
-  .ctlbtn.gazed { background: #fff; border-color: #0a64c8; }
-
-  /* ---------- 視線カーソル ---------- */
+  .ctl.gazed { background: rgba(255,255,255,.4); border-color: #fff; }
   #cursor {
-    position: fixed; left: 0; top: 0; width: 54px; height: 54px;
-    margin: -27px 0 0 -27px; border-radius: 50%; pointer-events: none;
-    z-index: 60; display: none;
-    background: conic-gradient(rgba(10,100,200,.95) calc(var(--p,0)*1turn), rgba(255,255,255,.25) 0);
-    -webkit-mask: radial-gradient(circle, transparent 58%, #000 60%);
-            mask: radial-gradient(circle, transparent 58%, #000 60%);
+    position: fixed; left: 0; top: 0; width: 60px; height: 60px; margin: -30px 0 0 -30px;
+    border-radius: 50%; pointer-events: none; z-index: 60; display: none;
+    background: conic-gradient(rgba(255,190,40,.95) calc(var(--p,0)*1turn), rgba(255,255,255,.22) 0);
+    -webkit-mask: radial-gradient(circle, transparent 56%, #000 58%);
+            mask: radial-gradient(circle, transparent 56%, #000 58%);
   }
-  #cursorDot {
-    position: fixed; left: 0; top: 0; width: 10px; height: 10px;
-    margin: -5px 0 0 -5px; border-radius: 50%; pointer-events: none;
-    background: #0a64c8; border: 2px solid #fff; z-index: 61; display: none;
-    box-shadow: 0 1px 6px rgba(0,0,0,.4);
+  #dot {
+    position: fixed; left: 0; top: 0; width: 12px; height: 12px; margin: -6px 0 0 -6px;
+    border-radius: 50%; background: #ffbe28; border: 2px solid #fff;
+    pointer-events: none; z-index: 61; display: none; box-shadow: 0 1px 8px rgba(0,0,0,.5);
   }
-
-  /* ---------- カメラ / ステータス ---------- */
   #camWrap {
-    position: fixed; right: 16px; bottom: 80px; width: 208px; z-index: 40;
-    border-radius: 12px; overflow: hidden; box-shadow: 0 8px 28px rgba(0,0,0,.4);
-    display: none; background: #000;
+    position: fixed; right: 14px; bottom: 90px; width: 190px; z-index: 40;
+    border-radius: 12px; overflow: hidden; display: none; background: #000;
+    box-shadow: 0 8px 28px rgba(0,0,0,.45);
   }
   #cam { width: 100%; display: block; transform: scaleX(-1); }
   #status {
-    position: fixed; left: 16px; bottom: 80px; z-index: 40;
-    background: rgba(8,20,40,.72); border-radius: 10px; padding: 10px 14px;
-    font-size: 14px; line-height: 1.55; display: none; white-space: pre-line;
+    position: fixed; left: 14px; bottom: 90px; z-index: 40; display: none;
+    background: rgba(6,16,32,.78); border-radius: 10px; padding: 10px 14px;
+    font-size: 14px; line-height: 1.6; white-space: pre-line;
   }
-
-  /* ---------- オーバーレイ共通 ---------- */
   .overlay {
-    position: fixed; inset: 0; z-index: 50;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 20px; text-align: center; padding: 32px;
-    background: rgba(6,18,38,.82); backdrop-filter: blur(10px);
+    position: fixed; inset: 0; z-index: 50; padding: 32px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+    background: rgba(6,16,32,.88);
   }
   .overlay h1 { font-size: 40px; margin: 0; }
-  .overlay p { font-size: 19px; line-height: 1.75; margin: 0; max-width: 760px; color: #d7e6fa; }
+  .overlay p { font-size: 19px; line-height: 1.8; margin: 0; max-width: 820px; color: #d7e6fa; }
   .bigbtn {
-    font-size: 22px; font-weight: 700; padding: 18px 44px; border-radius: 14px;
-    border: none; cursor: pointer; background: #0a64c8; color: #fff;
-    box-shadow: 0 10px 30px rgba(10,100,200,.5);
+    font-size: 23px; font-weight: 700; padding: 19px 48px; border-radius: 14px;
+    border: none; background: #0a64c8; color: #fff; cursor: pointer;
   }
-  .bigbtn.secondary { background: rgba(255,255,255,.16); box-shadow: none; font-size: 18px; padding: 14px 32px; }
-  #startError { color: #ffb4b4; font-size: 16px; min-height: 24px; }
-
-  /* ---------- キャリブレーション ---------- */
-  #calib { background: rgba(6,18,38,.55); }
+  .bigbtn.secondary { background: rgba(255,255,255,.16); font-size: 18px; padding: 14px 32px; }
+  #err { color: #ffb4b4; font-size: 16px; min-height: 24px; }
+  #calib { background: rgba(6,16,32,.45); }
   #calibMsg {
-    position: absolute; top: 36px; left: 0; right: 0;
-    font-size: 26px; font-weight: 700; text-shadow: 0 2px 10px rgba(0,0,0,.6);
+    position: absolute; top: 34px; left: 0; right: 0; text-align: center;
+    font-size: 27px; font-weight: 700; text-shadow: 0 2px 10px rgba(0,0,0,.7);
   }
-  #calibSub { position: absolute; top: 82px; left: 0; right: 0; font-size: 17px; color: #cfe2fa; }
-  #calibPoint {
-    position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px;
-    border-radius: 50%; background: #ffcf3f; border: 4px solid #fff;
-    box-shadow: 0 0 0 0 rgba(255,207,63,.7); animation: pulse 1s infinite;
-    cursor: pointer;
+  #calibSub { position: absolute; top: 80px; left: 0; right: 0; text-align: center; font-size: 17px; color: #cfe2fa; }
+  #point {
+    position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+    border-radius: 50%; background: #ffcf3f; border: 4px solid #fff; cursor: pointer;
+    animation: pulse 1s infinite;
   }
-  #calibPoint.collecting { background: #35d07f; animation: none; }
+  #point.collecting { background: #35d07f; animation: none; }
+  #point.test { background: #4db2ff; }
   @keyframes pulse {
     0% { box-shadow: 0 0 0 0 rgba(255,207,63,.65); }
-    100% { box-shadow: 0 0 0 34px rgba(255,207,63,0); }
+    100% { box-shadow: 0 0 0 36px rgba(255,207,63,0); }
   }
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
-
 <div id="stage">
-  <div id="icons"></div>
-
-  <div id="window">
-    <div class="titlebar">
-      <span id="winGlyph"></span><span id="winTitle"></span>
-      <div class="spacer"></div>
-      <button id="closeBtn" data-dwell title="閉じる">✕</button>
-    </div>
-    <div class="body">
-      <div class="big" id="winBig"></div>
-      <div id="winText"></div>
-    </div>
-  </div>
-
-  <div id="controlbar">
-    <button class="ctlbtn" data-dwell id="recalibBtn">◎ 再調整</button>
-    <button class="ctlbtn" data-dwell id="dwellBtn">注視クリック: ON</button>
-    <button class="ctlbtn" data-dwell id="blinkBtn">まばたき: OFF</button>
+  <div id="message">視線でボタンを選んでください</div>
+  <div id="grid"></div>
+  <div id="bar">
+    <button class="ctl" data-dwell id="recalib">◎ 再調整</button>
+    <button class="ctl" data-dwell id="dwellBtn">注視: 1.5秒</button>
+    <button class="ctl" data-dwell id="learnBtn">自動補正: ON</button>
+    <button class="ctl" data-dwell id="testBtn">精度テスト</button>
   </div>
 </div>
 
 <div id="camWrap"><video id="cam" playsinline muted></video></div>
 <div id="status"></div>
 <div id="cursor"></div>
-<div id="cursorDot"></div>
+<div id="dot"></div>
 
-<div class="overlay" id="startScreen">
-  <h1>👁 視線コントロール試作</h1>
+<div class="overlay" id="start">
+  <h1>👁 視線判定 試作</h1>
   <p>
-    iPadを<b>横向き</b>にして、前面カメラで目の動きを読みます。<br>
-    まず9点キャリブレーション（点を目で見てタップ）→ 視線カーソルが動き、<br>
-    アイコンを<b>約1秒見つめる</b>とクリックされます。頭はなるべく動かさず、目だけ動かすのがコツ。
+    iPadを<b>横向き</b>にして、顔をカメラから30〜40cmに置いてください。<br>
+    精度優先で、キャリブレーションは<b>20点</b>あります。黄色い点を目で見てタップ、を繰り返します。<br>
+    終わると視線カーソルが動き、ボタンを<b>1.5秒見つめる</b>と押せます。
   </p>
-  <button class="bigbtn" id="startCamBtn">カメラで開始</button>
-  <button class="bigbtn secondary" id="startSimBtn">カメラなしで試す（指／マウス）</button>
-  <div id="startError"></div>
+  <button class="bigbtn" id="startCam">カメラで開始</button>
+  <button class="bigbtn secondary" id="startSim">カメラなしで試す（指／マウス）</button>
+  <div id="err"></div>
 </div>
 
 <div class="overlay hidden" id="calib">
-  <div id="calibMsg">黄色い点を見て、タップしてください</div>
-  <div id="calibSub">頭は固定して、目だけで点を見る（<span id="calibCount">1</span> / 9）</div>
-  <div id="calibPoint"></div>
+  <div id="calibMsg">黄色い点を見て、タップ</div>
+  <div id="calibSub">頭は固定、目だけで見る（<span id="count">1</span> / 20）</div>
+  <div id="point"></div>
 </div>
 
 <script type="module">
 const $ = id => document.getElementById(id);
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+const median = arr => {
+  const s = [...arr].sort((a,b)=>a-b);
+  return s.length ? s[Math.floor(s.length/2)] : 0;
+};
 
-/* ================= アプリ定義 ================= */
-const APPS = [
-  { name: "写真",   glyph: "🖼️", text: "写真を開きました。視線だけで選べています。" },
-  { name: "音楽",   glyph: "🎵", text: "曲の再生・停止を注視で操作する想定です。" },
-  { name: "メモ",   glyph: "📝", text: "文字入力は視線キーボードが次の課題です。" },
-  { name: "お絵かき", glyph: "🎨", text: "視線で描くお絵かきも作れます。" },
-  { name: "ゲーム", glyph: "🎮", text: "視線で狙って、注視で決定するゲームが作れます。" },
-  { name: "設定",   glyph: "⚙️", text: "注視クリックやまばたきは下のボタンで切り替えられます。" },
+/* ---------- ボタン ---------- */
+const TARGETS = [
+  ["🖼️","写真"],["🎵","音楽"],["📝","メモ"],
+  ["🎨","お絵かき"],["🎮","ゲーム"],["⚙️","設定"],
 ];
-const iconsEl = $("icons");
-for (const app of APPS) {
+for (const [glyph,name] of TARGETS) {
   const d = document.createElement("div");
-  d.className = "icon"; d.dataset.dwell = "1";
-  d.innerHTML = `<div class="glyph">${app.glyph}</div><div class="label">${app.name}</div>`;
-  d.addEventListener("click", () => openApp(app));
-  iconsEl.appendChild(d);
+  d.className = "target"; d.dataset.dwell = "1"; d.dataset.name = name;
+  d.innerHTML = `<div class="glyph">${glyph}</div><div>${name}</div>`;
+  d.addEventListener("click", () => {
+    $("message").textContent = `「${name}」を押しました`;
+    d.classList.add("hit");
+    setTimeout(()=>d.classList.remove("hit"), 700);
+    learnFromTarget(d);
+  });
+  $("grid").appendChild(d);
 }
-function openApp(app) {
-  $("winGlyph").textContent = app.glyph;
-  $("winTitle").textContent = app.name;
-  $("winBig").textContent = app.name;
-  $("winText").textContent = app.text;
-  $("window").classList.add("open");
-}
-$("closeBtn").addEventListener("click", () => $("window").classList.remove("open"));
 
-
-/* ================= 状態 ================= */
-let mode = "idle";            // idle | calib | run | sim
-let dwellEnabled = true;
-let blinkEnabled = false;
-const DWELL_MS = 1000;
-let gaze = { x: innerWidth/2, y: innerHeight/2 };       // 平滑化後カーソル
-let gazeRaw = { x: gaze.x, y: gaze.y };
-let lastFeature = null;       // 直近の視線特徴量
-let faceSeen = false;
-let calibModel = null;        // {wx:[...], wy:[...]}
+/* ---------- 状態 ---------- */
+let mode = "idle"; // idle | calib | test | run | sim
+let dwellMs = 1500;
+let learnEnabled = true;
+let lastFeature = null, faceSeen = false;
+let model = null;              // 学習済みモデル
+let calibData = [];            // キャリブレーション標本
+let onlineData = [];           // 使用中の自動補正標本
+let featureBuffer = [];        // 直近の特徴量（自動補正用）
+let gazeRaw = {x: innerWidth/2, y: innerHeight/2};
+let cursorPos = {...gazeRaw};
 let dwellTarget = null, dwellStart = 0, dwellFired = false;
 let fpsCount = 0, fpsShown = 0, fpsTime = performance.now();
 
 $("dwellBtn").addEventListener("click", e => {
-  dwellEnabled = !dwellEnabled;
-  e.currentTarget.textContent = `注視クリック: ${dwellEnabled ? "ON" : "OFF"}`;
+  dwellMs = dwellMs === 1000 ? 1500 : dwellMs === 1500 ? 2000 : 1000;
+  e.currentTarget.textContent = `注視: ${(dwellMs/1000).toFixed(1)}秒`;
 });
-$("blinkBtn").addEventListener("click", e => {
-  blinkEnabled = !blinkEnabled;
-  e.currentTarget.textContent = `まばたき: ${blinkEnabled ? "ON" : "OFF"}`;
+$("learnBtn").addEventListener("click", e => {
+  learnEnabled = !learnEnabled;
+  e.currentTarget.textContent = `自動補正: ${learnEnabled ? "ON" : "OFF"}`;
 });
-$("recalibBtn").addEventListener("click", () => { if (mode === "run") startCalibration(); });
+$("recalib").addEventListener("click", () => { if (mode==="run") startCalibration(); });
+$("testBtn").addEventListener("click", () => { if (mode==="run") startTest(); });
 
-/* ================= 特徴量 =================
-   虹彩中心が目の枠の中でどこにあるか（両目平均）＋顔の向き補正用の鼻位置。
-   MediaPipe FaceLandmarker の虹彩ランドマーク: 左468 / 右473（中心） */
-function extractFeature(lm) {
-  const eye = (iris, outer, inner, top, bottom) => {
-    const x0 = Math.min(lm[outer].x, lm[inner].x), x1 = Math.max(lm[outer].x, lm[inner].x);
+/* ---------- 特徴量 ----------
+   両目それぞれの虹彩位置（5点平均）＋顔の向き＋顔の大きさ（距離）。
+   目ごとに分けることで、利き目や輻輳の情報まで回帰に使える。 */
+function extractFeature(lm, matrix) {
+  const avgPts = idx => ({
+    x: idx.reduce((s,i)=>s+lm[i].x,0)/idx.length,
+    y: idx.reduce((s,i)=>s+lm[i].y,0)/idx.length,
+  });
+  const eye = (irisIdx, outer, inner, top, bottom) => {
+    const iris = avgPts(irisIdx);
+    const x0 = Math.min(lm[outer].x, lm[inner].x);
+    const x1 = Math.max(lm[outer].x, lm[inner].x);
     const y0 = lm[top].y, y1 = lm[bottom].y;
     return {
-      x: (lm[iris].x - x0) / Math.max(1e-6, x1 - x0),
-      y: (lm[iris].y - y0) / Math.max(1e-6, y1 - y0),
-      ear: Math.abs(y1 - y0) / Math.max(1e-6, x1 - x0),
+      x: (iris.x - x0) / Math.max(1e-6, x1-x0),
+      y: (iris.y - y0) / Math.max(1e-6, y1-y0),
+      ear: Math.abs(y1-y0) / Math.max(1e-6, x1-x0),
     };
   };
-  const L = eye(468, 33, 133, 159, 145);
-  const R = eye(473, 263, 362, 386, 374);
+  const L = eye([468,469,470,471,472], 33, 133, 159, 145);
+  const R = eye([473,474,475,476,477], 263, 362, 386, 374);
   const faceW = Math.abs(lm[454].x - lm[234].x) || 1e-6;
-  const faceCx = (lm[454].x + lm[234].x) / 2;
-  return {
-    gx: (L.x + R.x) / 2,
-    gy: (L.y + R.y) / 2,
-    hx: (lm[1].x - faceCx) / faceW,          // 顔の横向き
-    ear: (L.ear + R.ear) / 2,                // まばたき判定用
-  };
-}
-function featureVector(f) {
-  return [1, f.gx, f.gy, f.gx*f.gy, f.gx*f.gx, f.gy*f.gy, f.hx];
-}
-/* リッジ回帰: (X^T X + λI) w = X^T y をガウス消去で解く */
-function fitRidge(X, Y, lambda = 1e-4) {
-  const n = X[0].length;
-  const A = Array.from({length:n}, () => new Array(n).fill(0));
-  const b = new Array(n).fill(0);
-  for (let r = 0; r < X.length; r++) {
-    for (let i = 0; i < n; i++) {
-      b[i] += X[r][i] * Y[r];
-      for (let j = 0; j < n; j++) A[i][j] += X[r][i] * X[r][j];
-    }
+  const faceCx = (lm[454].x + lm[234].x)/2;
+  const faceCy = (lm[10].y + lm[152].y)/2;
+  let yaw = (lm[1].x - faceCx) / faceW;
+  let pitch = (lm[1].y - faceCy) / faceW;
+  if (matrix && matrix.data && matrix.data.length >= 11) {
+    // 顔の回転行列から yaw / pitch を取る（取れればこちらが正確）
+    const m = matrix.data;
+    yaw = Math.atan2(-m[8], m[10]);
+    pitch = Math.atan2(m[9], Math.hypot(m[8], m[10]));
   }
-  for (let i = 0; i < n; i++) A[i][i] += lambda;
-  for (let i = 0; i < n; i++) {
-    let piv = i;
-    for (let r = i+1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[piv][i])) piv = r;
-    [A[i], A[piv]] = [A[piv], A[i]]; [b[i], b[piv]] = [b[piv], b[i]];
-    const d = A[i][i] || 1e-9;
-    for (let r = 0; r < n; r++) {
-      if (r === i) continue;
-      const k = A[r][i] / d;
-      for (let c = i; c < n; c++) A[r][c] -= k * A[i][c];
-      b[r] -= k * b[i];
-    }
-  }
-  return b.map((v, i) => v / (A[i][i] || 1e-9));
+  return { lx:L.x, ly:L.y, rx:R.x, ry:R.y, yaw, pitch,
+           scale: faceW, ear:(L.ear+R.ear)/2 };
 }
-const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+function rawVector(f) {
+  const gx = (f.lx+f.rx)/2, gy = (f.ly+f.ry)/2;
+  return [f.lx, f.ly, f.rx, f.ry, gx*gy, gx*gx, gy*gy, f.yaw, f.pitch, f.scale];
+}
 
-/* ================= キャリブレーション ================= */
-const CALIB_POINTS = [];
-for (const fy of [0.14, 0.5, 0.86])
-  for (const fx of [0.1, 0.5, 0.9])
-    CALIB_POINTS.push({ fx, fy });
-let calibIndex = 0, calibSamples = [], collecting = false;
+/* ---------- 学習（標準化＋リッジ回帰＋局所残差補正） ---------- */
+function fitModel(samples) {
+  const X0 = samples.map(s => rawVector(s.f));
+  const n = X0[0].length;
+  const mean = [], std = [];
+  for (let j=0;j<n;j++) {
+    mean[j] = X0.reduce((s,r)=>s+r[j],0)/X0.length;
+    const v = X0.reduce((s,r)=>s+(r[j]-mean[j])**2,0)/X0.length;
+    std[j] = Math.sqrt(v) || 1e-6;
+  }
+  const X = X0.map(r => [1, ...r.map((v,j)=>(v-mean[j])/std[j])]);
+  const wx = fitRidge(X, samples.map(s=>s.x), samples.map(s=>s.w||1));
+  const wy = fitRidge(X, samples.map(s=>s.y), samples.map(s=>s.w||1));
+  const m = { mean, std, wx, wy, samples };
+  // 各標本の残差を保持し、推定時に近傍標本の残差で局所補正する
+  m.residuals = samples.map(s => {
+    const p = predictLinear(m, s.f);
+    return { f:s.f, dx:s.x-p.x, dy:s.y-p.y };
+  });
+  return m;
+}
+function fitRidge(X, Y, W, lambda = 0.02) {
+  const n = X[0].length;
+  const A = Array.from({length:n},()=>new Array(n).fill(0));
+  const b = new Array(n).fill(0);
+  for (let r=0;r<X.length;r++) {
+    const w = W[r];
+    for (let i=0;i<n;i++) {
+      b[i] += w*X[r][i]*Y[r];
+      for (let j=0;j<n;j++) A[i][j] += w*X[r][i]*X[r][j];
+    }
+  }
+  for (let i=1;i<n;i++) A[i][i] += lambda;   // 切片は正則化しない
+  for (let i=0;i<n;i++) {
+    let piv=i;
+    for (let r=i+1;r<n;r++) if (Math.abs(A[r][i])>Math.abs(A[piv][i])) piv=r;
+    [A[i],A[piv]]=[A[piv],A[i]]; [b[i],b[piv]]=[b[piv],b[i]];
+    const d = A[i][i] || 1e-9;
+    for (let r=0;r<n;r++) {
+      if (r===i) continue;
+      const k = A[r][i]/d;
+      for (let c=i;c<n;c++) A[r][c] -= k*A[i][c];
+      b[r] -= k*b[i];
+    }
+  }
+  return b.map((v,i)=>v/(A[i][i]||1e-9));
+}
+const dot = (a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+function predictLinear(m, f) {
+  const v = [1, ...rawVector(f).map((val,j)=>(val-m.mean[j])/m.std[j])];
+  return { x: dot(m.wx,v), y: dot(m.wy,v) };
+}
+function predict(m, f) {
+  const p = predictLinear(m, f);
+  // 局所残差補正: 特徴量空間で近い標本の残差を距離重みで足す
+  let sw=0, dx=0, dy=0;
+  for (const r of m.residuals) {
+    const d2 = ((f.lx-r.f.lx)**2 + (f.rx-r.f.rx)**2)*2
+             + ((f.ly-r.f.ly)**2 + (f.ry-r.f.ry)**2)*2
+             + (f.yaw-r.f.yaw)**2 + (f.pitch-r.f.pitch)**2;
+    const w = Math.exp(-d2/0.004);
+    sw += w; dx += w*r.dx; dy += w*r.dy;
+  }
+  if (sw > 1e-6) { p.x += dx/sw; p.y += dy/sw; }
+  return { x: clamp(p.x,0,1), y: clamp(p.y,0,1) };
+}
+function refit() {
+  model = fitModel([...calibData, ...onlineData]);
+}
+
+/* 使用中の自動補正: 注視で押せた＝そこを見ていた、として標本に追加 */
+function learnFromTarget(el) {
+  if (!learnEnabled || mode !== "run" || !model) return;
+  const now = performance.now();
+  const recent = featureBuffer.filter(s => now - s.t < 600 && s.f.ear > 0.12);
+  if (recent.length < 5) return;
+  const keys = ["lx","ly","rx","ry","yaw","pitch","scale","ear"];
+  const f = {};
+  for (const k of keys) f[k] = median(recent.map(s=>s.f[k]));
+  const r = el.getBoundingClientRect();
+  onlineData.push({
+    f,
+    x: (r.left + r.width/2) / innerWidth,
+    y: (r.top + r.height/2) / innerHeight,
+    w: 0.6,
+  });
+  if (onlineData.length > 40) onlineData.shift();
+  refit();
+}
+
+/* ---------- One Euro フィルタ（静止時は強く、移動時は素早く） ---------- */
+class OneEuro {
+  constructor(minCutoff=1.2, beta=0.6, dCutoff=1.0) {
+    this.minCutoff=minCutoff; this.beta=beta; this.dCutoff=dCutoff;
+    this.x=null; this.dx=0; this.t=null;
+  }
+  alpha(cutoff, dt) { const tau=1/(2*Math.PI*cutoff); return 1/(1+tau/dt); }
+  filter(x, t) {
+    if (this.x===null) { this.x=x; this.t=t; return x; }
+    const dt = Math.max(1e-3,(t-this.t)/1000); this.t=t;
+    const dxRaw = (x-this.x)/dt;
+    const aD = this.alpha(this.dCutoff, dt);
+    this.dx += aD*(dxRaw-this.dx);
+    const cutoff = this.minCutoff + this.beta*Math.abs(this.dx);
+    const a = this.alpha(cutoff, dt);
+    this.x += a*(x-this.x);
+    return this.x;
+  }
+}
+const filterX = new OneEuro(), filterY = new OneEuro();
+
+/* 注視固定（フィクセーション）検出: 止まっている間は重心に吸着 */
+let fixation = { x:0, y:0, since:0, active:false };
+function applyFixation(p, now) {
+  const dist = Math.hypot(p.x-fixation.x, p.y-fixation.y);
+  if (!fixation.active || dist > 90) {
+    fixation = { x:p.x, y:p.y, since:now, active:true };
+    return p;
+  }
+  // 重心をゆっくり更新し、カーソルをそこへ寄せる
+  fixation.x += (p.x-fixation.x)*0.08;
+  fixation.y += (p.y-fixation.y)*0.08;
+  const held = now - fixation.since;
+  const k = clamp(held/350, 0, 0.85);   // 長く見るほど吸着
+  return { x: p.x+(fixation.x-p.x)*k, y: p.y+(fixation.y-p.y)*k };
+}
+
+/* ---------- キャリブレーション 20点 ---------- */
+const POINTS = [];
+for (const fy of [0.1,0.37,0.63,0.9])
+  for (const fx of [0.07,0.28,0.5,0.72,0.93])
+    POINTS.push({fx,fy});
+let pointIndex = 0, collecting = false;
 
 function startCalibration() {
-  mode = "calib"; calibIndex = 0; calibSamples = [];
+  mode = "calib"; pointIndex = 0; calibData = []; onlineData = [];
   $("calib").classList.remove("hidden");
-  showCalibPoint();
+  showPoint();
 }
-function showCalibPoint() {
-  const p = CALIB_POINTS[calibIndex];
-  const el = $("calibPoint");
-  el.style.left = (p.fx * innerWidth) + "px";
-  el.style.top  = (p.fy * innerHeight) + "px";
-  el.classList.remove("collecting");
-  $("calibCount").textContent = calibIndex + 1;
-  $("calibMsg").textContent = "黄色い点を見て、タップしてください";
+function showPoint() {
+  const p = POINTS[pointIndex], el = $("point");
+  el.className = ""; el.id = "point";
+  el.style.left = (p.fx*innerWidth)+"px";
+  el.style.top = (p.fy*innerHeight)+"px";
+  $("count").textContent = pointIndex+1;
+  $("calibMsg").textContent = "黄色い点を見て、タップ";
+  $("calibSub").innerHTML = `頭は固定、目だけで見る（<span id="count">${pointIndex+1}</span> / 20）`;
 }
-$("calibPoint").addEventListener("click", async () => {
-  if (collecting) return;
-  collecting = true;
-  const el = $("calibPoint");
-  el.classList.add("collecting");
-  $("calibMsg").textContent = "そのまま点を見続けて…";
+async function collectSamples(ms) {
   const feats = [];
   const t0 = performance.now();
-  while (performance.now() - t0 < 900) {
-    if (lastFeature) feats.push({...lastFeature});
-    await new Promise(r => setTimeout(r, 40));
+  while (performance.now()-t0 < ms) {
+    if (lastFeature && lastFeature.ear > 0.12) feats.push({...lastFeature});
+    await new Promise(r=>setTimeout(r,30));
   }
+  return feats;
+}
+function summarize(feats) {
+  // 中央値＋外れ値除去（MAD）で標本を1つにまとめる
+  const keys = ["lx","ly","rx","ry","yaw","pitch","scale","ear"];
+  const med = {};
+  for (const k of keys) med[k] = median(feats.map(f=>f[k]));
+  const good = feats.filter(f =>
+    Math.abs(f.lx-med.lx)<0.08 && Math.abs(f.rx-med.rx)<0.08 &&
+    Math.abs(f.ly-med.ly)<0.12 && Math.abs(f.ry-med.ry)<0.12);
+  const use = good.length >= 5 ? good : feats;
+  const f = {};
+  for (const k of keys) f[k] = median(use.map(s=>s[k]));
+  return f;
+}
+$("point").addEventListener("click", async () => {
+  if (collecting) return;
+  collecting = true;
+  const el = $("point");
+  el.classList.add("collecting");
+  $("calibMsg").textContent = "そのまま見続けて…";
+  const feats = await collectSamples(1300);
   collecting = false;
-  if (feats.length < 5) {
-    $("calibMsg").textContent = "顔が読めていません。カメラに顔を向けて再タップ";
+  if (feats.length < 8) {
+    $("calibMsg").textContent = "顔が読めていません。顔をカメラへ向けて再タップ";
     el.classList.remove("collecting");
     return;
   }
-  const avg = k => feats.reduce((s, f) => s + f[k], 0) / feats.length;
-  const p = CALIB_POINTS[calibIndex];
-  calibSamples.push({
-    f: { gx: avg("gx"), gy: avg("gy"), hx: avg("hx") },
-    x: p.fx, y: p.fy,   // 画面比率で学習（回転・リサイズに強い）
-  });
-  calibIndex++;
-  if (calibIndex < CALIB_POINTS.length) { showCalibPoint(); return; }
-  const X = calibSamples.map(s => featureVector(s.f));
-  calibModel = {
-    wx: fitRidge(X, calibSamples.map(s => s.x)),
-    wy: fitRidge(X, calibSamples.map(s => s.y)),
-  };
-  $("calib").classList.add("hidden");
-  mode = "run";
-  showCursor(true);
+  if (mode === "calib") {
+    const p = POINTS[pointIndex];
+    calibData.push({ f: summarize(feats), x: p.fx, y: p.fy, w: 1 });
+    pointIndex++;
+    if (pointIndex < POINTS.length) { showPoint(); return; }
+    refit();
+    $("calib").classList.add("hidden");
+    mode = "run";
+    showCursor(true);
+    $("message").textContent = "調整完了。視線でボタンを選んでください";
+  } else if (mode === "test") {
+    finishTestPoint(feats);
+  }
 });
 
-/* ================= カーソル・注視クリック ================= */
+/* ---------- 精度テスト（5点） ---------- */
+const TEST_POINTS = [
+  {fx:0.5,fy:0.5},{fx:0.15,fy:0.18},{fx:0.85,fy:0.18},
+  {fx:0.15,fy:0.82},{fx:0.85,fy:0.82},
+];
+let testIndex = 0, testErrors = [];
+function startTest() {
+  mode = "test"; testIndex = 0; testErrors = [];
+  $("calib").classList.remove("hidden");
+  showTestPoint();
+}
+function showTestPoint() {
+  const p = TEST_POINTS[testIndex], el = $("point");
+  el.className = "test"; el.id = "point";
+  el.style.left = (p.fx*innerWidth)+"px";
+  el.style.top = (p.fy*innerHeight)+"px";
+  $("calibMsg").textContent = "青い点を見て、タップ（精度テスト）";
+  $("calibSub").textContent = `${testIndex+1} / 5`;
+}
+function finishTestPoint(feats) {
+  const p = TEST_POINTS[testIndex];
+  const pred = predict(model, summarize(feats));
+  const errPx = Math.hypot((pred.x-p.fx)*innerWidth, (pred.y-p.fy)*innerHeight);
+  testErrors.push(errPx);
+  testIndex++;
+  if (testIndex < TEST_POINTS.length) { showTestPoint(); return; }
+  $("calib").classList.add("hidden");
+  mode = "run";
+  const avg = testErrors.reduce((a,b)=>a+b,0)/testErrors.length;
+  const pct = (avg/innerWidth*100).toFixed(1);
+  $("message").textContent =
+    `精度テスト: 平均誤差 ${Math.round(avg)}px（画面幅の${pct}%）`;
+}
+
+/* ---------- カーソル・注視クリック ---------- */
 function showCursor(on) {
   $("cursor").style.display = on ? "block" : "none";
-  $("cursorDot").style.display = on ? "block" : "none";
+  $("dot").style.display = on ? "block" : "none";
 }
-function updateCursorAndDwell(now) {
-  // 平滑化（ジッタ吸収）
-  gaze.x += (gazeRaw.x - gaze.x) * 0.35;
-  gaze.y += (gazeRaw.y - gaze.y) * 0.35;
-  const c = $("cursor"), d = $("cursorDot");
-  c.style.transform = `translate(${gaze.x}px, ${gaze.y}px)`;
-  d.style.transform = `translate(${gaze.x}px, ${gaze.y}px)`;
+function updateCursor(now) {
+  const fx = filterX.filter(gazeRaw.x, now);
+  const fy = filterY.filter(gazeRaw.y, now);
+  cursorPos = applyFixation({x:fx, y:fy}, now);
+  $("cursor").style.transform = `translate(${cursorPos.x}px,${cursorPos.y}px)`;
+  $("dot").style.transform = `translate(${cursorPos.x}px,${cursorPos.y}px)`;
 
-  const el = document.elementFromPoint(gaze.x, gaze.y);
+  const el = document.elementFromPoint(cursorPos.x, cursorPos.y);
   const target = el && el.closest ? el.closest("[data-dwell]") : null;
-  document.querySelectorAll(".gazed").forEach(e => { if (e !== target) e.classList.remove("gazed"); });
+  document.querySelectorAll(".gazed").forEach(e=>{ if(e!==target) e.classList.remove("gazed"); });
   if (target) target.classList.add("gazed");
 
   let progress = 0;
-  if (dwellEnabled && target && (mode === "run" || mode === "sim")) {
-    if (target !== dwellTarget) { dwellTarget = target; dwellStart = now; dwellFired = false; }
-    progress = clamp((now - dwellStart) / DWELL_MS, 0, 1);
-    if (progress >= 1 && !dwellFired) {
-      dwellFired = true;
-      target.click();
-    }
-  } else {
-    dwellTarget = null;
-  }
-  c.style.setProperty("--p", progress);
+  if (target && (mode==="run" || mode==="sim")) {
+    if (target !== dwellTarget) { dwellTarget=target; dwellStart=now; dwellFired=false; }
+    progress = clamp((now-dwellStart)/dwellMs, 0, 1);
+    if (progress>=1 && !dwellFired) { dwellFired=true; target.click(); }
+  } else dwellTarget = null;
+  $("cursor").style.setProperty("--p", progress);
 }
 
-/* まばたきクリック */
-let eyesClosedSince = 0, blinkArmed = true;
-function checkBlink(ear, now) {
-  if (!blinkEnabled || mode !== "run") return;
-  if (ear < 0.14) {
-    if (!eyesClosedSince) eyesClosedSince = now;
-  } else {
-    if (eyesClosedSince && now - eyesClosedSince > 120 && now - eyesClosedSince < 600 && blinkArmed) {
-      const el = document.elementFromPoint(gaze.x, gaze.y);
-      const target = el && el.closest ? el.closest("[data-dwell]") : null;
-      if (target) target.click();
-      blinkArmed = false;
-      setTimeout(() => blinkArmed = true, 700);
-    }
-    eyesClosedSince = 0;
-  }
-}
-
-/* ================= カメラ + MediaPipe ================= */
-let landmarker = null, video = $("cam"), lastVideoTime = -1;
+/* ---------- カメラ + MediaPipe ---------- */
+let landmarker = null;
+const video = $("cam");
+let lastVideoTime = -1;
 
 async function startCamera() {
-  const err = $("startError");
+  const err = $("err");
   err.textContent = "モデルを読み込み中…";
   try {
     const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
@@ -412,80 +501,83 @@ async function startCamera() {
       },
       runningMode: "VIDEO",
       numFaces: 1,
+      outputFacialTransformationMatrixes: true,
+      minFaceDetectionConfidence: 0.5,
+      minFacePresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
     });
-    try {
-      landmarker = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU"));
-    } catch {
-      landmarker = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU"));
-    }
+    try { landmarker = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU")); }
+    catch { landmarker = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU")); }
     err.textContent = "カメラを起動中…";
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: { facingMode:"user", width:{ideal:1920}, height:{ideal:1080},
+               frameRate:{ideal:30} },
       audio: false,
     });
     video.srcObject = stream;
     await video.play();
-    $("startScreen").classList.add("hidden");
+    $("start").classList.add("hidden");
     $("camWrap").style.display = "block";
     $("status").style.display = "block";
     startCalibration();
     requestAnimationFrame(loop);
   } catch (e) {
-    err.textContent = "起動失敗: " + (e.message || e) +
-      "（カメラ許可とHTTPS接続を確認してください）";
+    err.textContent = "起動失敗: " + (e.message||e) + "（カメラ許可とHTTPSを確認）";
   }
 }
 
 function loop(now) {
   requestAnimationFrame(loop);
-  if (landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+  if (landmarker && video.readyState>=2 && video.currentTime!==lastVideoTime) {
     lastVideoTime = video.currentTime;
     const res = landmarker.detectForVideo(video, now);
     if (res.faceLandmarks && res.faceLandmarks.length) {
       faceSeen = true;
-      lastFeature = extractFeature(res.faceLandmarks[0]);
-      if (mode === "run" && calibModel) {
-        const v = featureVector(lastFeature);
-        gazeRaw.x = clamp(dot(calibModel.wx, v), 0, 1) * innerWidth;
-        gazeRaw.y = clamp(dot(calibModel.wy, v), 0, 1) * innerHeight;
+      const matrix = res.facialTransformationMatrixes &&
+                     res.facialTransformationMatrixes[0];
+      lastFeature = extractFeature(res.faceLandmarks[0], matrix);
+      featureBuffer.push({ t: now, f: lastFeature });
+      featureBuffer = featureBuffer.filter(s => now - s.t < 1500);
+      if (mode==="run" && model && lastFeature.ear > 0.1) {
+        const p = predict(model, lastFeature);
+        gazeRaw.x = p.x * innerWidth;
+        gazeRaw.y = p.y * innerHeight;
       }
-      checkBlink(lastFeature.ear, now);
-    } else {
-      faceSeen = false; lastFeature = null;
-    }
+    } else { faceSeen = false; lastFeature = null; }
     fpsCount++;
-    if (now - fpsTime > 1000) { fpsShown = fpsCount; fpsCount = 0; fpsTime = now; }
+    if (now-fpsTime>1000) { fpsShown=fpsCount; fpsCount=0; fpsTime=now; }
   }
-  if (mode === "run" || mode === "sim") updateCursorAndDwell(now);
-  if (mode !== "idle" && mode !== "sim") {
+  if (mode==="run" || mode==="sim") updateCursor(now);
+  if (mode!=="idle" && mode!=="sim") {
     $("status").textContent =
-      `顔: ${faceSeen ? "検出中" : "未検出"}  ${fpsShown}fps\n` +
+      `顔: ${faceSeen?"検出中":"未検出"}  ${fpsShown}fps\n` +
       (lastFeature
-        ? `虹彩 x:${lastFeature.gx.toFixed(2)} y:${lastFeature.gy.toFixed(2)}`
+        ? `左目 ${lastFeature.lx.toFixed(2)},${lastFeature.ly.toFixed(2)}  ` +
+          `右目 ${lastFeature.rx.toFixed(2)},${lastFeature.ry.toFixed(2)}\n` +
+          `自動補正標本: ${onlineData.length}`
         : "カメラに顔を向けてください");
   }
 }
 
-/* ================= シミュレーション（指／マウス） ================= */
+/* ---------- シミュレーション ---------- */
 function startSim() {
   mode = "sim";
-  $("startScreen").classList.add("hidden");
+  $("start").classList.add("hidden");
   $("status").style.display = "block";
-  $("status").textContent = "シミュレーション: 指／マウスが視線の代わり\nアイコンに約1秒止めるとクリック";
+  $("status").textContent = "シミュレーション: 指／マウスが視線の代わり";
   showCursor(true);
   const move = e => {
     const t = e.touches ? e.touches[0] : e;
     gazeRaw.x = t.clientX; gazeRaw.y = t.clientY;
   };
   addEventListener("pointermove", move);
-  addEventListener("touchmove", move, { passive: true });
-  requestAnimationFrame(function simLoop(now) {
-    if (mode === "sim") { updateCursorAndDwell(now); requestAnimationFrame(simLoop); }
+  addEventListener("touchmove", move, {passive:true});
+  requestAnimationFrame(function simLoop(now){
+    if (mode==="sim") { updateCursor(now); requestAnimationFrame(simLoop); }
   });
 }
-
-$("startCamBtn").addEventListener("click", startCamera);
-$("startSimBtn").addEventListener("click", startSim);
+$("startCam").addEventListener("click", startCamera);
+$("startSim").addEventListener("click", startSim);
 </script>
 </body>
 </html>
