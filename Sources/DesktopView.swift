@@ -1,476 +1,624 @@
 import SwiftUI
 
-// Windows 95 風デスクトップ・シェル。
-// エミュレータコア（CPU8086 / PC）は裏で育てつつ、
-// まず「Windows の画面」として触れるものにするためのホスト側 UI。
-
-private let teal = Color(red: 0, green: 0.5, blue: 0.5)
-private let winGray = Color(red: 0.75, green: 0.75, blue: 0.75)
-private let titleBlue = Color(red: 0, green: 0, blue: 0.5)
-private let titleGray = Color(red: 0.5, green: 0.5, blue: 0.5)
-
-enum DesktopApp: String, CaseIterable, Identifiable {
-    case myComputer = "マイ コンピュータ"
-    case explorer = "エクスプローラー"
-    case notepad = "メモ帳"
-    case emulator = "Windows-emu"
-    case recycleBin = "ごみ箱"
-
-    var id: String { rawValue }
-
-    var icon: String {
-        switch self {
-        case .myComputer: return "desktopcomputer"
-        case .explorer: return "folder.fill"
-        case .notepad: return "note.text"
-        case .emulator: return "cpu"
-        case .recycleBin: return "trash"
-        }
-    }
-
-    var iconColor: Color {
-        switch self {
-        case .myComputer: return Color(red: 0.85, green: 0.8, blue: 0.6)
-        case .explorer: return Color(red: 1.0, green: 0.85, blue: 0.3)
-        case .notepad: return .white
-        case .emulator: return Color(red: 0.3, green: 0.7, blue: 0.4)
-        case .recycleBin: return Color(red: 0.8, green: 0.85, blue: 0.9)
-        }
-    }
-}
-
-struct DesktopWindowState: Identifiable {
-    let app: DesktopApp
-    var offset: CGSize
-    var minimized = false
-    var id: String { app.id }
-}
-
-/// Win95 風の立体枠（上が白、下が黒）
-struct BevelBox<Content: View>: View {
-    var sunken = false
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .background(winGray)
-            .overlay(
-                Rectangle()
-                    .stroke(sunken ? Color.black : Color.white, lineWidth: 1)
-                    .offset(x: -0.5, y: -0.5)
-            )
-            .overlay(
-                Rectangle()
-                    .stroke(sunken ? Color.white : Color.black, lineWidth: 1)
-                    .offset(x: 0.5, y: 0.5)
-            )
-    }
-}
-
 struct DesktopView: View {
-    @State private var windows: [DesktopWindowState] = []
-    @State private var activeApp: DesktopApp? = nil
+    @State private var phase: ShellPhase = .boot
+    @State private var windows: [WindowState] = []
+    @State private var activeID: UUID? = nil
+    @State private var selectedIcon: AppKind? = nil
     @State private var startMenuOpen = false
-    @State private var shutdown = false
-    @State private var notepadText = ""
-    @State private var consoleText = ""
-    @State private var selectedIcon: DesktopApp? = nil
-    @State private var dragBase: CGSize? = nil
+    @State private var calendarOpen = false
+    @State private var quickSettingsOpen = false
+    @State private var powerMenuOpen = false
+    @State private var shutdownMessage = "シャットダウンしています"
+
+    private let taskbarHeight: CGFloat = 48
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                teal.ignoresSafeArea()
-
-                if shutdown {
-                    Color.black.ignoresSafeArea()
-                    VStack(spacing: 16) {
-                        Text("電源を切る準備ができました。")
-                            .foregroundStyle(Color(red: 1, green: 0.55, blue: 0))
-                            .font(.title3.bold())
-                        Button("再起動") { shutdown = false }
-                            .foregroundStyle(.white)
-                    }
-                } else {
-                    desktopIcons
-                    ForEach(windows) { window in
-                        if !window.minimized {
-                            windowView(window, in: geo.size)
-                        }
-                    }
-                    if startMenuOpen {
-                        startMenu(in: geo.size)
-                    }
-                    taskbar(in: geo.size)
+                switch phase {
+                case .boot:
+                    BootView { phase = .login }
+                case .login:
+                    LoginView { phase = .desktop }
+                case .shuttingDown:
+                    ShutdownView(message: shutdownMessage) { phase = .off }
+                case .off:
+                    OffView { phase = .boot }
+                case .desktop:
+                    desktop(in: geo.size)
                 }
             }
         }
         .statusBarHidden(true)
     }
 
-    // MARK: - デスクトップアイコン
+    // MARK: - デスクトップ
+
+    private func desktop(in size: CGSize) -> some View {
+        ZStack {
+            WallpaperView()
+                .onTapGesture {
+                    selectedIcon = nil
+                    closeFlyouts()
+                }
+
+            desktopIcons
+
+            ForEach(windows) { window in
+                if !window.minimized {
+                    AppWindowView(
+                        window: window,
+                        isActive: activeID == window.id,
+                        desktopSize: size,
+                        onActivate: { activate(window.id) },
+                        onClose: { close(window.id) },
+                        onMinimize: { minimize(window.id) },
+                        onToggleMaximize: { toggleMaximize(window.id, in: size) },
+                        onFrameChange: { frame in updateFrame(window.id, frame) },
+                        onDragEnd: { snap(window.id, in: size) }
+                    )
+                }
+            }
+
+            if startMenuOpen {
+                startMenu(in: size)
+            }
+            if calendarOpen {
+                calendarFlyout(in: size)
+            }
+            if quickSettingsOpen {
+                quickSettingsFlyout(in: size)
+            }
+
+            taskbar(in: size)
+        }
+    }
 
     private var desktopIcons: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ForEach(DesktopApp.allCases) { app in
-                Button {
-                    if selectedIcon == app {
-                        open(app)
-                    } else {
-                        selectedIcon = app
-                    }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: app.icon)
-                            .font(.system(size: 34))
-                            .foregroundStyle(app.iconColor)
-                            .shadow(color: .black.opacity(0.5), radius: 1, x: 1, y: 1)
-                            .padding(4)
-                            .background(selectedIcon == app ? titleBlue.opacity(0.6) : Color.clear)
-                        Text(app.rawValue)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .shadow(color: .black, radius: 1, x: 1, y: 1)
-                            .padding(.horizontal, 2)
-                            .background(selectedIcon == app ? titleBlue : Color.clear)
-                    }
-                    .frame(width: 96)
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(AppKind.desktopIcons) { app in
+                VStack(spacing: 4) {
+                    Image(systemName: app.icon)
+                        .font(.system(size: 34))
+                        .foregroundStyle(app.iconColor)
+                        .shadow(color: .black.opacity(0.45), radius: 2, x: 0, y: 1)
+                        .frame(width: 48, height: 48)
+                    Text(app.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.8), radius: 2, x: 0, y: 1)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .padding(.horizontal, 4)
+                        .background(selectedIcon == app
+                                    ? Color.blue.opacity(0.45) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+                .frame(width: 88, height: 84)
+                .background(selectedIcon == app
+                            ? Color.white.opacity(0.18) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .onTapGesture(count: 2) {
+                    open(app)
+                }
+                .onTapGesture(count: 1) {
+                    selectedIcon = app
+                    closeFlyouts()
                 }
             }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 16)
-        .padding(.leading, 8)
-        .padding(.bottom, 48)
-        .onTapGesture {
-            selectedIcon = nil
-            startMenuOpen = false
-        }
+        .padding(.top, 10)
+        .padding(.leading, 6)
+        .padding(.bottom, taskbarHeight + 6)
     }
 
-    // MARK: - ウィンドウ
-
-    private func windowView(_ window: DesktopWindowState, in size: CGSize) -> some View {
-        let isActive = activeApp == window.app
-        let width = min(size.width * 0.72, 640)
-        let height = min(size.height * 0.68, 480)
-        return BevelBox {
-            VStack(spacing: 0) {
-                // タイトルバー
-                HStack(spacing: 6) {
-                    Image(systemName: window.app.icon)
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                    Text(window.app.rawValue)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
-                    Spacer()
-                    titleButton("_") { minimize(window.app) }
-                    titleButton("□") { }
-                    titleButton("×") { close(window.app) }
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 26)
-                .background(isActive ? titleBlue : titleGray)
-                .gesture(
-                    DragGesture()
-                        .onChanged { value in
-                            if dragBase == nil { dragBase = window.offset }
-                            move(window.app, base: dragBase ?? window.offset,
-                                 by: value.translation, in: size)
-                        }
-                        .onEnded { _ in dragBase = nil }
-                )
-
-                // メニューバー風
-                HStack(spacing: 14) {
-                    Text("ファイル").font(.caption)
-                    Text("編集").font(.caption)
-                    Text("表示").font(.caption)
-                    Text("ヘルプ").font(.caption)
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-
-                windowContent(window.app)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(4)
-            }
-            .padding(3)
-        }
-        .frame(width: width, height: height)
-        .offset(window.offset)
-        .shadow(color: .black.opacity(0.4), radius: 6, x: 3, y: 3)
-        .onTapGesture { activate(window.app) }
-    }
-
-    private func titleButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.caption.bold())
-                .foregroundStyle(.black)
-                .frame(width: 20, height: 18)
-                .background(winGray)
-                .overlay(Rectangle().stroke(Color.white, lineWidth: 1).offset(x: -0.5, y: -0.5))
-                .overlay(Rectangle().stroke(Color.black, lineWidth: 1).offset(x: 0.5, y: 0.5))
-        }
-    }
-
-    @ViewBuilder
-    private func windowContent(_ app: DesktopApp) -> some View {
-        switch app {
-        case .myComputer:
-            BevelBox(sunken: true) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96))], spacing: 16) {
-                    driveIcon("3.5 インチ FD (A:)", icon: "opticaldisc")
-                    driveIcon("ローカル ディスク (C:)", icon: "internaldrive")
-                    driveIcon("CD-ROM (D:)", icon: "opticaldisc.fill")
-                    driveIcon("コントロール パネル", icon: "gearshape")
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(Color.white)
-            }
-        case .explorer:
-            BevelBox(sunken: true) {
-                List {
-                    Label("Program Files", systemImage: "folder.fill")
-                    Label("Windows", systemImage: "folder.fill")
-                    Label("マイドキュメント", systemImage: "folder.fill")
-                    Label("autoexec.bat", systemImage: "doc.text")
-                    Label("config.sys", systemImage: "doc.text")
-                    Label("command.com", systemImage: "terminal")
-                }
-                .listStyle(.plain)
-                .background(Color.white)
-            }
-        case .notepad:
-            BevelBox(sunken: true) {
-                TextEditor(text: $notepadText)
-                    .font(.system(.body, design: .monospaced))
-                    .background(Color.white)
-            }
-        case .emulator:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("8086 エミュレータコア")
-                    .font(.subheadline.bold())
-                BevelBox(sunken: true) {
-                    Text(consoleText.isEmpty ? "（まだ実行していません）" : consoleText)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(consoleText.isEmpty ? .gray : .green)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(8)
-                        .background(Color.black)
-                }
-                Button("テストROM実行") {
-                    let pc = IBMPC()
-                    pc.runTestROM()
-                    consoleText = pc.screenText
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        case .recycleBin:
-            BevelBox(sunken: true) {
-                Text("ごみ箱は空です。")
-                    .foregroundStyle(.gray)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white)
-            }
-        }
-    }
-
-    private func driveIcon(_ label: String, icon: String) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 36))
-                .foregroundStyle(Color(red: 0.4, green: 0.45, blue: 0.55))
-            Text(label)
-                .font(.caption)
-                .multilineTextAlignment(.center)
-        }
-        .frame(width: 96)
-    }
-
-    // MARK: - スタートメニュー / タスクバー
-
-    private func startMenu(in size: CGSize) -> some View {
-        HStack(spacing: 0) {
-            ZStack(alignment: .bottom) {
-                titleBlue
-                Text("Windows-emu")
-                    .font(.headline.bold())
-                    .foregroundStyle(.white)
-                    .rotationEffect(.degrees(-90))
-                    .fixedSize()
-                    .padding(.bottom, 60)
-            }
-            .frame(width: 32)
-
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(DesktopApp.allCases) { app in
-                    Button {
-                        open(app)
-                        startMenuOpen = false
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: app.icon)
-                                .frame(width: 28)
-                            Text(app.rawValue)
-                            Spacer()
-                        }
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, 10)
-                        .foregroundStyle(.black)
-                    }
-                }
-                Divider()
-                Button {
-                    startMenuOpen = false
-                    shutdown = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "power")
-                            .frame(width: 28)
-                        Text("Windows の終了")
-                        Spacer()
-                    }
-                    .padding(.vertical, 10)
-                    .padding(.horizontal, 10)
-                    .foregroundStyle(.black)
-                }
-            }
-            .frame(width: 260)
-        }
-        .background(winGray)
-        .overlay(Rectangle().stroke(Color.white, lineWidth: 1).offset(x: -0.5, y: -0.5))
-        .overlay(Rectangle().stroke(Color.black, lineWidth: 1).offset(x: 0.5, y: 0.5))
-        .shadow(color: .black.opacity(0.4), radius: 6, x: 3, y: 3)
-        .position(x: 150, y: size.height - 44 - 190)
-    }
+    // MARK: - タスクバー
 
     private func taskbar(in size: CGSize) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                startMenuOpen.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    // 4色の窓ロゴ風
-                    VStack(spacing: 1) {
-                        HStack(spacing: 1) {
-                            Rectangle().fill(Color.red).frame(width: 7, height: 7)
-                            Rectangle().fill(Color.green).frame(width: 7, height: 7)
-                        }
-                        HStack(spacing: 1) {
-                            Rectangle().fill(Color.blue).frame(width: 7, height: 7)
-                            Rectangle().fill(Color.yellow).frame(width: 7, height: 7)
-                        }
-                    }
-                    Text("スタート")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.black)
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Color.white.opacity(0.35)).frame(height: 0.5)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(winGray)
-                .overlay(Rectangle().stroke(startMenuOpen ? Color.black : Color.white, lineWidth: 1).offset(x: -0.5, y: -0.5))
-                .overlay(Rectangle().stroke(startMenuOpen ? Color.white : Color.black, lineWidth: 1).offset(x: 0.5, y: 0.5))
-            }
 
-            ForEach(windows) { window in
+            // 中央のアイコン群
+            HStack(spacing: 4) {
+                taskbarButton {
+                    WindowsLogo(size: 22)
+                } action: {
+                    startMenuOpen.toggle()
+                    calendarOpen = false
+                    quickSettingsOpen = false
+                }
+
+                // 検索
                 Button {
-                    if window.minimized || activeApp != window.app {
-                        activate(window.app)
-                    } else {
-                        minimize(window.app)
-                    }
+                    startMenuOpen = true
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: window.app.icon)
-                            .font(.caption)
-                        Text(window.app.rawValue)
-                            .font(.caption)
-                            .lineLimit(1)
+                        Image(systemName: "magnifyingglass")
+                            .font(.callout)
+                        Text("検索")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
                     }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 8)
-                    .frame(height: 32)
-                    .frame(maxWidth: 180, alignment: .leading)
-                    .background(activeApp == window.app && !window.minimized
-                                ? Color(red: 0.85, green: 0.85, blue: 0.85) : winGray)
-                    .overlay(Rectangle().stroke(Color.white, lineWidth: 1).offset(x: -0.5, y: -0.5))
-                    .overlay(Rectangle().stroke(Color.black, lineWidth: 1).offset(x: 0.5, y: 0.5))
+                    .padding(.horizontal, 12)
+                    .frame(width: 170, height: 36)
+                    .background(Color.white.opacity(0.75))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.black.opacity(0.08), lineWidth: 1))
                 }
+                .buttonStyle(.plain)
+
+                taskbarAppButton(.edge, in: size)
+                taskbarAppButton(.explorer, in: size)
+                taskbarAppButton(.store, in: size)
+                taskbarAppButton(.settings, in: size)
             }
 
-            Spacer()
+            // 右側トレイ
+            HStack(spacing: 2) {
+                Spacer()
+                Button {
+                    quickSettingsOpen.toggle()
+                    startMenuOpen = false
+                    calendarOpen = false
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "wifi")
+                        Image(systemName: "speaker.wave.2.fill")
+                        Image(systemName: "battery.75percent")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
+                    .background(quickSettingsOpen
+                                ? Color.white.opacity(0.55) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
 
-            BevelBox(sunken: true) {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(Date.now, format: .dateTime.hour().minute())
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
+                Button {
+                    calendarOpen.toggle()
+                    startMenuOpen = false
+                    quickSettingsOpen = false
+                } label: {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text(Date.now, format: .dateTime.hour().minute())
+                                .font(.caption)
+                            Text(Date.now, format: .dateTime.year().month().day())
+                                .font(.caption)
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
+                    .background(calendarOpen
+                                ? Color.white.opacity(0.55) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+
+                // デスクトップ表示
+                Rectangle()
+                    .fill(Color.white.opacity(0.4))
+                    .frame(width: 6, height: taskbarHeight)
+                    .onTapGesture {
+                        for index in windows.indices {
+                            windows[index].minimized = true
+                        }
+                        activeID = nil
+                    }
+            }
+            .padding(.trailing, 2)
+        }
+        .frame(height: taskbarHeight)
+        .position(x: size.width / 2, y: size.height - taskbarHeight / 2)
+    }
+
+    private func taskbarButton<Content: View>(@ViewBuilder content: () -> Content,
+                                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            content()
+                .frame(width: 44, height: 40)
+                .background(Color.white.opacity(0.0))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func taskbarAppButton(_ app: AppKind, in size: CGSize) -> some View {
+        let isOpen = windows.contains { $0.app == app }
+        let isActive = windows.first { $0.id == activeID }?.app == app
+        return Button {
+            if let window = windows.first(where: { $0.app == app }) {
+                if window.minimized || !isActive {
+                    activate(window.id)
+                } else {
+                    minimize(window.id)
+                }
+            } else {
+                open(app, in: size)
+            }
+            closeFlyouts()
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: app.icon)
+                    .font(.system(size: 22))
+                    .foregroundStyle(app.iconColor)
+                Rectangle()
+                    .fill(isOpen ? Color(red: 0.1, green: 0.45, blue: 0.85) : Color.clear)
+                    .frame(width: isActive ? 16 : 6, height: 3)
+                    .clipShape(Capsule())
+            }
+            .frame(width: 44, height: 44)
+            .background(isActive ? Color.white.opacity(0.6) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - スタートメニュー
+
+    private func startMenu(in size: CGSize) -> some View {
+        VStack(spacing: 0) {
+            // 検索ボックス
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                Text("ここに入力して検索")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(Color.white.opacity(0.85))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.black.opacity(0.1), lineWidth: 1))
+            .padding(24)
+
+            HStack {
+                Text("ピン留め済み")
+                    .font(.subheadline.bold())
+                Spacer()
+                Text("すべてのアプリ >")
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            }
+            .padding(.horizontal, 32)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6),
+                      spacing: 14) {
+                ForEach(AppKind.pinnedApps) { app in
+                    Button {
+                        open(app, in: size)
+                        startMenuOpen = false
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: app.icon)
+                                .font(.system(size: 30))
+                                .foregroundStyle(app.iconColor)
+                                .frame(height: 36)
+                            Text(app.rawValue)
+                                .font(.caption2)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .frame(height: 28, alignment: .top)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 10)
+
+            HStack {
+                Text("おすすめ")
+                    .font(.subheadline.bold())
+                Spacer()
+            }
+            .padding(.horizontal, 32)
+            .padding(.top, 12)
+
+            HStack(spacing: 24) {
+                recommendedItem("Microsoft Edge", detail: "最近追加")
+                recommendedItem("エクスプローラー", detail: "最近使用")
+                Spacer()
+            }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 0.35, green: 0.5, blue: 0.75))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "person.fill")
+                        .foregroundStyle(.white)
+                }
+                Text("遠藤")
+                    .font(.callout)
+                Spacer()
+                Button {
+                    powerMenuOpen.toggle()
+                } label: {
+                    Image(systemName: "power")
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $powerMenuOpen) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        powerItem("スリープ", icon: "moon") {
+                            powerMenuOpen = false
+                            startMenuOpen = false
+                            phase = .login
+                        }
+                        powerItem("シャットダウン", icon: "power") {
+                            powerMenuOpen = false
+                            startMenuOpen = false
+                            shutdownMessage = "シャットダウンしています"
+                            phase = .shuttingDown
+                        }
+                        powerItem("再起動", icon: "arrow.clockwise") {
+                            powerMenuOpen = false
+                            startMenuOpen = false
+                            shutdownMessage = "再起動しています"
+                            phase = .shuttingDown
+                        }
+                    }
+                    .padding(8)
+                    .frame(width: 200)
+                }
+            }
+            .padding(.horizontal, 32)
+            .frame(height: 64)
+            .background(Color.white.opacity(0.35))
+        }
+        .frame(width: min(size.width * 0.62, 640))
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.5), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.3), radius: 24, x: 0, y: 10)
+        .position(x: size.width / 2, y: size.height - taskbarHeight - 310)
+    }
+
+    private func recommendedItem(_ title: String, detail: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.fill")
+                .font(.title3)
+                .foregroundStyle(Color(red: 0.3, green: 0.55, blue: 0.9))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.callout)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func powerItem(_ label: String, icon: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 20)
+                Text(label)
+                Spacer()
+            }
+            .foregroundStyle(.primary)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - カレンダー / クイック設定
+
+    private func calendarFlyout(in size: CGSize) -> some View {
+        let calendar = Calendar.current
+        let now = Date.now
+        let range = calendar.range(of: .day, in: .month, for: now) ?? 1..<31
+        let first = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
+        let firstWeekday = calendar.component(.weekday, from: first) - 1
+        let today = calendar.component(.day, from: now)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(now, format: .dateTime.year().month(.wide))
+                .font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7),
+                      spacing: 6) {
+                ForEach(["日", "月", "火", "水", "木", "金", "土"], id: \.self) { day in
+                    Text(day).font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(0..<firstWeekday, id: \.self) { _ in
+                    Text("").font(.callout)
+                }
+                ForEach(Array(range), id: \.self) { day in
+                    Text("\(day)")
+                        .font(.callout)
+                        .frame(width: 36, height: 36)
+                        .background(day == today
+                                    ? Color(red: 0.05, green: 0.45, blue: 0.85)
+                                    : Color.clear)
+                        .foregroundStyle(day == today ? Color.white : Color.primary)
+                        .clipShape(Circle())
                 }
             }
         }
-        .padding(.horizontal, 4)
-        .frame(height: 44)
-        .background(winGray)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Color.white).frame(height: 1)
+        .padding(20)
+        .frame(width: 340)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .stroke(Color.white.opacity(0.5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 20, x: 0, y: 8)
+        .position(x: size.width - 190, y: size.height - taskbarHeight - 230)
+    }
+
+    private func quickSettingsFlyout(in size: CGSize) -> some View {
+        VStack(spacing: 14) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()),
+                                GridItem(.flexible())], spacing: 10) {
+                quickToggle("Wi-Fi", icon: "wifi", on: true)
+                quickToggle("Bluetooth", icon: "antenna.radiowaves.left.and.right", on: false)
+                quickToggle("機内モード", icon: "airplane", on: false)
+                quickToggle("夜間モード", icon: "moon.fill", on: false)
+                quickToggle("集中モード", icon: "bell.slash", on: false)
+                quickToggle("アクセシビリティ", icon: "figure", on: false)
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "sun.max")
+                Slider(value: .constant(0.8))
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.wave.2.fill")
+                Slider(value: .constant(0.6))
+            }
+            HStack {
+                Image(systemName: "battery.75percent")
+                Text("75%")
+                    .font(.callout)
+                Spacer()
+                Image(systemName: "gearshape")
+            }
         }
-        .position(x: size.width / 2, y: size.height - 22)
+        .padding(20)
+        .frame(width: 360)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .stroke(Color.white.opacity(0.5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 20, x: 0, y: 8)
+        .position(x: size.width - 200, y: size.height - taskbarHeight - 190)
+    }
+
+    private func quickToggle(_ label: String, icon: String, on: Bool) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.callout)
+            Text(label)
+                .font(.caption2)
+                .lineLimit(1)
+        }
+        .foregroundStyle(on ? Color.white : Color.primary)
+        .frame(maxWidth: .infinity)
+        .frame(height: 56)
+        .background(on ? Color(red: 0.05, green: 0.45, blue: 0.85)
+                       : Color.white.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
     // MARK: - ウィンドウ操作
 
-    private func open(_ app: DesktopApp) {
-        if let index = windows.firstIndex(where: { $0.app == app }) {
-            windows[index].minimized = false
-            let window = windows.remove(at: index)
-            windows.append(window)
-        } else {
-            let cascade = CGFloat(windows.count) * 28
-            windows.append(DesktopWindowState(
-                app: app,
-                offset: CGSize(width: 40 + cascade, height: -20 + cascade)
-            ))
+    private func open(_ app: AppKind) {
+        open(app, in: UIScreen.main.bounds.size)
+    }
+
+    private func open(_ app: AppKind, in size: CGSize) {
+        if let window = windows.first(where: { $0.app == app }) {
+            activate(window.id)
+            return
         }
-        activeApp = app
+        let width = min(size.width * 0.78, 980)
+        let height = min(size.height * 0.78, 680)
+        let cascade = CGFloat(windows.count % 5) * 30
+        let frame = CGRect(
+            x: (size.width - width) / 2 + cascade - 60,
+            y: max(24, (size.height - taskbarHeight - height) / 2 + cascade - 40),
+            width: width,
+            height: height
+        )
+        let window = WindowState(app: app, frame: frame)
+        windows.append(window)
+        activeID = window.id
         selectedIcon = nil
     }
 
-    private func activate(_ app: DesktopApp) {
-        if let index = windows.firstIndex(where: { $0.app == app }) {
-            windows[index].minimized = false
-            let window = windows.remove(at: index)
-            windows.append(window)
+    private func activate(_ id: UUID) {
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[index].minimized = false
+        let window = windows.remove(at: index)
+        windows.append(window)
+        activeID = id
+    }
+
+    private func close(_ id: UUID) {
+        windows.removeAll { $0.id == id }
+        if activeID == id {
+            activeID = windows.last?.id
         }
-        activeApp = app
     }
 
-    private func minimize(_ app: DesktopApp) {
-        if let index = windows.firstIndex(where: { $0.app == app }) {
-            windows[index].minimized = true
+    private func minimize(_ id: UUID) {
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[index].minimized = true
+        if activeID == id {
+            activeID = windows.last(where: { !$0.minimized })?.id
         }
-        if activeApp == app { activeApp = nil }
     }
 
-    private func close(_ app: DesktopApp) {
-        windows.removeAll { $0.app == app }
-        if activeApp == app { activeApp = windows.last?.app }
+    private func toggleMaximize(_ id: UUID, in size: CGSize) {
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        if windows[index].maximized {
+            windows[index].frame = windows[index].restoreFrame ?? windows[index].frame
+            windows[index].maximized = false
+        } else {
+            windows[index].restoreFrame = windows[index].frame
+            windows[index].frame = CGRect(
+                x: 0, y: 0,
+                width: size.width,
+                height: size.height - taskbarHeight
+            )
+            windows[index].maximized = true
+        }
+        activate(id)
     }
 
-    private func move(_ app: DesktopApp, base: CGSize, by translation: CGSize, in size: CGSize) {
-        guard let index = windows.firstIndex(where: { $0.app == app }) else { return }
-        windows[index].offset = CGSize(
-            width: min(max(base.width + translation.width, -size.width * 0.3), size.width * 0.45),
-            height: min(max(base.height + translation.height, -size.height * 0.42), size.height * 0.35)
-        )
-        activeApp = app
+    private func updateFrame(_ id: UUID, _ frame: CGRect) {
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[index].frame = frame
+    }
+
+    private func snap(_ id: UUID, in size: CGSize) {
+        guard let index = windows.firstIndex(where: { $0.id == id }),
+              !windows[index].maximized else { return }
+        let frame = windows[index].frame
+        let usableHeight = size.height - taskbarHeight
+        if frame.origin.y <= 4 {
+            toggleMaximize(id, in: size)
+        } else if frame.origin.x <= 4 {
+            windows[index].restoreFrame = frame
+            windows[index].frame = CGRect(x: 0, y: 0,
+                                          width: size.width / 2,
+                                          height: usableHeight)
+        } else if frame.maxX >= size.width - 4 {
+            windows[index].restoreFrame = frame
+            windows[index].frame = CGRect(x: size.width / 2, y: 0,
+                                          width: size.width / 2,
+                                          height: usableHeight)
+        }
+    }
+
+    private func closeFlyouts() {
+        startMenuOpen = false
+        calendarOpen = false
+        quickSettingsOpen = false
     }
 }
