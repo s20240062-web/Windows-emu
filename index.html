@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>視線コントロール試作</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; font-family: -apple-system, "Hiragino Sans", sans-serif;
+    background: #0b1e3a; color: #fff; touch-action: none;
+    user-select: none; -webkit-user-select: none;
+  }
+  /* ---------- メイン画面 ---------- */
+  #stage {
+    position: fixed; inset: 0;
+    background: linear-gradient(150deg, #10233f, #173a63 55%, #0d2a4d);
+  }
+  #icons {
+    position: absolute; top: 28px; left: 28px;
+    display: grid; grid-template-columns: repeat(2, 132px); gap: 18px;
+  }
+  .icon {
+    height: 128px; border-radius: 16px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    background: rgba(255,255,255,.14); border: 2px solid transparent;
+    backdrop-filter: blur(6px); transition: background .15s, border-color .15s;
+  }
+  .icon .glyph { font-size: 52px; line-height: 1; }
+  .icon .label { font-size: 17px; font-weight: 600; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
+  .icon.gazed { background: rgba(255,255,255,.38); border-color: rgba(255,255,255,.9); }
+
+  #window {
+    position: absolute; left: 50%; top: 44%; transform: translate(-50%,-50%) scale(.92);
+    width: min(640px, 72vw); border-radius: 14px; overflow: hidden;
+    background: rgba(250,251,253,.97); color: #14202e;
+    box-shadow: 0 24px 70px rgba(0,20,60,.45);
+    opacity: 0; pointer-events: none; transition: opacity .22s, transform .22s;
+  }
+  #window.open { opacity: 1; transform: translate(-50%,-50%) scale(1); pointer-events: auto; }
+  #window .titlebar {
+    height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 18px;
+    background: #eef2f8; font-weight: 600; font-size: 17px;
+  }
+  #window .titlebar .spacer { flex: 1; }
+  #closeBtn {
+    width: 64px; height: 48px; border: none; background: transparent;
+    font-size: 20px; cursor: pointer; color: #14202e;
+  }
+  #closeBtn.gazed { background: #e81123; color: #fff; }
+  #window .body { padding: 26px 30px 34px; font-size: 19px; line-height: 1.7; }
+  #window .body .big { font-size: 30px; font-weight: 700; margin-bottom: 8px; }
+
+  #controlbar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 64px;
+    background: rgba(240,245,252,.72); backdrop-filter: blur(18px);
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    color: #14202e;
+  }
+  .ctlbtn {
+    height: 48px; min-width: 92px; padding: 0 18px; border-radius: 10px;
+    border: 2px solid transparent; background: rgba(255,255,255,.55);
+    font-size: 17px; font-weight: 600; color: #14202e; cursor: pointer;
+  }
+  .ctlbtn.gazed { background: #fff; border-color: #0a64c8; }
+
+  /* ---------- 視線カーソル ---------- */
+  #cursor {
+    position: fixed; left: 0; top: 0; width: 54px; height: 54px;
+    margin: -27px 0 0 -27px; border-radius: 50%; pointer-events: none;
+    z-index: 60; display: none;
+    background: conic-gradient(rgba(10,100,200,.95) calc(var(--p,0)*1turn), rgba(255,255,255,.25) 0);
+    -webkit-mask: radial-gradient(circle, transparent 58%, #000 60%);
+            mask: radial-gradient(circle, transparent 58%, #000 60%);
+  }
+  #cursorDot {
+    position: fixed; left: 0; top: 0; width: 10px; height: 10px;
+    margin: -5px 0 0 -5px; border-radius: 50%; pointer-events: none;
+    background: #0a64c8; border: 2px solid #fff; z-index: 61; display: none;
+    box-shadow: 0 1px 6px rgba(0,0,0,.4);
+  }
+
+  /* ---------- カメラ / ステータス ---------- */
+  #camWrap {
+    position: fixed; right: 16px; bottom: 80px; width: 208px; z-index: 40;
+    border-radius: 12px; overflow: hidden; box-shadow: 0 8px 28px rgba(0,0,0,.4);
+    display: none; background: #000;
+  }
+  #cam { width: 100%; display: block; transform: scaleX(-1); }
+  #status {
+    position: fixed; left: 16px; bottom: 80px; z-index: 40;
+    background: rgba(8,20,40,.72); border-radius: 10px; padding: 10px 14px;
+    font-size: 14px; line-height: 1.55; display: none; white-space: pre-line;
+  }
+
+  /* ---------- オーバーレイ共通 ---------- */
+  .overlay {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 20px; text-align: center; padding: 32px;
+    background: rgba(6,18,38,.82); backdrop-filter: blur(10px);
+  }
+  .overlay h1 { font-size: 40px; margin: 0; }
+  .overlay p { font-size: 19px; line-height: 1.75; margin: 0; max-width: 760px; color: #d7e6fa; }
+  .bigbtn {
+    font-size: 22px; font-weight: 700; padding: 18px 44px; border-radius: 14px;
+    border: none; cursor: pointer; background: #0a64c8; color: #fff;
+    box-shadow: 0 10px 30px rgba(10,100,200,.5);
+  }
+  .bigbtn.secondary { background: rgba(255,255,255,.16); box-shadow: none; font-size: 18px; padding: 14px 32px; }
+  #startError { color: #ffb4b4; font-size: 16px; min-height: 24px; }
+
+  /* ---------- キャリブレーション ---------- */
+  #calib { background: rgba(6,18,38,.55); }
+  #calibMsg {
+    position: absolute; top: 36px; left: 0; right: 0;
+    font-size: 26px; font-weight: 700; text-shadow: 0 2px 10px rgba(0,0,0,.6);
+  }
+  #calibSub { position: absolute; top: 82px; left: 0; right: 0; font-size: 17px; color: #cfe2fa; }
+  #calibPoint {
+    position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px;
+    border-radius: 50%; background: #ffcf3f; border: 4px solid #fff;
+    box-shadow: 0 0 0 0 rgba(255,207,63,.7); animation: pulse 1s infinite;
+    cursor: pointer;
+  }
+  #calibPoint.collecting { background: #35d07f; animation: none; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(255,207,63,.65); }
+    100% { box-shadow: 0 0 0 34px rgba(255,207,63,0); }
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="icons"></div>
+
+  <div id="window">
+    <div class="titlebar">
+      <span id="winGlyph"></span><span id="winTitle"></span>
+      <div class="spacer"></div>
+      <button id="closeBtn" data-dwell title="閉じる">✕</button>
+    </div>
+    <div class="body">
+      <div class="big" id="winBig"></div>
+      <div id="winText"></div>
+    </div>
+  </div>
+
+  <div id="controlbar">
+    <button class="ctlbtn" data-dwell id="recalibBtn">◎ 再調整</button>
+    <button class="ctlbtn" data-dwell id="dwellBtn">注視クリック: ON</button>
+    <button class="ctlbtn" data-dwell id="blinkBtn">まばたき: OFF</button>
+  </div>
+</div>
+
+<div id="camWrap"><video id="cam" playsinline muted></video></div>
+<div id="status"></div>
+<div id="cursor"></div>
+<div id="cursorDot"></div>
+
+<div class="overlay" id="startScreen">
+  <h1>👁 視線コントロール試作</h1>
+  <p>
+    iPadを<b>横向き</b>にして、前面カメラで目の動きを読みます。<br>
+    まず9点キャリブレーション（点を目で見てタップ）→ 視線カーソルが動き、<br>
+    アイコンを<b>約1秒見つめる</b>とクリックされます。頭はなるべく動かさず、目だけ動かすのがコツ。
+  </p>
+  <button class="bigbtn" id="startCamBtn">カメラで開始</button>
+  <button class="bigbtn secondary" id="startSimBtn">カメラなしで試す（指／マウス）</button>
+  <div id="startError"></div>
+</div>
+
+<div class="overlay hidden" id="calib">
+  <div id="calibMsg">黄色い点を見て、タップしてください</div>
+  <div id="calibSub">頭は固定して、目だけで点を見る（<span id="calibCount">1</span> / 9）</div>
+  <div id="calibPoint"></div>
+</div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/* ================= アプリ定義 ================= */
+const APPS = [
+  { name: "写真",   glyph: "🖼️", text: "写真を開きました。視線だけで選べています。" },
+  { name: "音楽",   glyph: "🎵", text: "曲の再生・停止を注視で操作する想定です。" },
+  { name: "メモ",   glyph: "📝", text: "文字入力は視線キーボードが次の課題です。" },
+  { name: "お絵かき", glyph: "🎨", text: "視線で描くお絵かきも作れます。" },
+  { name: "ゲーム", glyph: "🎮", text: "視線で狙って、注視で決定するゲームが作れます。" },
+  { name: "設定",   glyph: "⚙️", text: "注視クリックやまばたきは下のボタンで切り替えられます。" },
+];
+const iconsEl = $("icons");
+for (const app of APPS) {
+  const d = document.createElement("div");
+  d.className = "icon"; d.dataset.dwell = "1";
+  d.innerHTML = `<div class="glyph">${app.glyph}</div><div class="label">${app.name}</div>`;
+  d.addEventListener("click", () => openApp(app));
+  iconsEl.appendChild(d);
+}
+function openApp(app) {
+  $("winGlyph").textContent = app.glyph;
+  $("winTitle").textContent = app.name;
+  $("winBig").textContent = app.name;
+  $("winText").textContent = app.text;
+  $("window").classList.add("open");
+}
+$("closeBtn").addEventListener("click", () => $("window").classList.remove("open"));
+
+
+/* ================= 状態 ================= */
+let mode = "idle";            // idle | calib | run | sim
+let dwellEnabled = true;
+let blinkEnabled = false;
+const DWELL_MS = 1000;
+let gaze = { x: innerWidth/2, y: innerHeight/2 };       // 平滑化後カーソル
+let gazeRaw = { x: gaze.x, y: gaze.y };
+let lastFeature = null;       // 直近の視線特徴量
+let faceSeen = false;
+let calibModel = null;        // {wx:[...], wy:[...]}
+let dwellTarget = null, dwellStart = 0, dwellFired = false;
+let fpsCount = 0, fpsShown = 0, fpsTime = performance.now();
+
+$("dwellBtn").addEventListener("click", e => {
+  dwellEnabled = !dwellEnabled;
+  e.currentTarget.textContent = `注視クリック: ${dwellEnabled ? "ON" : "OFF"}`;
+});
+$("blinkBtn").addEventListener("click", e => {
+  blinkEnabled = !blinkEnabled;
+  e.currentTarget.textContent = `まばたき: ${blinkEnabled ? "ON" : "OFF"}`;
+});
+$("recalibBtn").addEventListener("click", () => { if (mode === "run") startCalibration(); });
+
+/* ================= 特徴量 =================
+   虹彩中心が目の枠の中でどこにあるか（両目平均）＋顔の向き補正用の鼻位置。
+   MediaPipe FaceLandmarker の虹彩ランドマーク: 左468 / 右473（中心） */
+function extractFeature(lm) {
+  const eye = (iris, outer, inner, top, bottom) => {
+    const x0 = Math.min(lm[outer].x, lm[inner].x), x1 = Math.max(lm[outer].x, lm[inner].x);
+    const y0 = lm[top].y, y1 = lm[bottom].y;
+    return {
+      x: (lm[iris].x - x0) / Math.max(1e-6, x1 - x0),
+      y: (lm[iris].y - y0) / Math.max(1e-6, y1 - y0),
+      ear: Math.abs(y1 - y0) / Math.max(1e-6, x1 - x0),
+    };
+  };
+  const L = eye(468, 33, 133, 159, 145);
+  const R = eye(473, 263, 362, 386, 374);
+  const faceW = Math.abs(lm[454].x - lm[234].x) || 1e-6;
+  const faceCx = (lm[454].x + lm[234].x) / 2;
+  return {
+    gx: (L.x + R.x) / 2,
+    gy: (L.y + R.y) / 2,
+    hx: (lm[1].x - faceCx) / faceW,          // 顔の横向き
+    ear: (L.ear + R.ear) / 2,                // まばたき判定用
+  };
+}
+function featureVector(f) {
+  return [1, f.gx, f.gy, f.gx*f.gy, f.gx*f.gx, f.gy*f.gy, f.hx];
+}
+/* リッジ回帰: (X^T X + λI) w = X^T y をガウス消去で解く */
+function fitRidge(X, Y, lambda = 1e-4) {
+  const n = X[0].length;
+  const A = Array.from({length:n}, () => new Array(n).fill(0));
+  const b = new Array(n).fill(0);
+  for (let r = 0; r < X.length; r++) {
+    for (let i = 0; i < n; i++) {
+      b[i] += X[r][i] * Y[r];
+      for (let j = 0; j < n; j++) A[i][j] += X[r][i] * X[r][j];
+    }
+  }
+  for (let i = 0; i < n; i++) A[i][i] += lambda;
+  for (let i = 0; i < n; i++) {
+    let piv = i;
+    for (let r = i+1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[piv][i])) piv = r;
+    [A[i], A[piv]] = [A[piv], A[i]]; [b[i], b[piv]] = [b[piv], b[i]];
+    const d = A[i][i] || 1e-9;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const k = A[r][i] / d;
+      for (let c = i; c < n; c++) A[r][c] -= k * A[i][c];
+      b[r] -= k * b[i];
+    }
+  }
+  return b.map((v, i) => v / (A[i][i] || 1e-9));
+}
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+
+/* ================= キャリブレーション ================= */
+const CALIB_POINTS = [];
+for (const fy of [0.14, 0.5, 0.86])
+  for (const fx of [0.1, 0.5, 0.9])
+    CALIB_POINTS.push({ fx, fy });
+let calibIndex = 0, calibSamples = [], collecting = false;
+
+function startCalibration() {
+  mode = "calib"; calibIndex = 0; calibSamples = [];
+  $("calib").classList.remove("hidden");
+  showCalibPoint();
+}
+function showCalibPoint() {
+  const p = CALIB_POINTS[calibIndex];
+  const el = $("calibPoint");
+  el.style.left = (p.fx * innerWidth) + "px";
+  el.style.top  = (p.fy * innerHeight) + "px";
+  el.classList.remove("collecting");
+  $("calibCount").textContent = calibIndex + 1;
+  $("calibMsg").textContent = "黄色い点を見て、タップしてください";
+}
+$("calibPoint").addEventListener("click", async () => {
+  if (collecting) return;
+  collecting = true;
+  const el = $("calibPoint");
+  el.classList.add("collecting");
+  $("calibMsg").textContent = "そのまま点を見続けて…";
+  const feats = [];
+  const t0 = performance.now();
+  while (performance.now() - t0 < 900) {
+    if (lastFeature) feats.push({...lastFeature});
+    await new Promise(r => setTimeout(r, 40));
+  }
+  collecting = false;
+  if (feats.length < 5) {
+    $("calibMsg").textContent = "顔が読めていません。カメラに顔を向けて再タップ";
+    el.classList.remove("collecting");
+    return;
+  }
+  const avg = k => feats.reduce((s, f) => s + f[k], 0) / feats.length;
+  const p = CALIB_POINTS[calibIndex];
+  calibSamples.push({
+    f: { gx: avg("gx"), gy: avg("gy"), hx: avg("hx") },
+    x: p.fx, y: p.fy,   // 画面比率で学習（回転・リサイズに強い）
+  });
+  calibIndex++;
+  if (calibIndex < CALIB_POINTS.length) { showCalibPoint(); return; }
+  const X = calibSamples.map(s => featureVector(s.f));
+  calibModel = {
+    wx: fitRidge(X, calibSamples.map(s => s.x)),
+    wy: fitRidge(X, calibSamples.map(s => s.y)),
+  };
+  $("calib").classList.add("hidden");
+  mode = "run";
+  showCursor(true);
+});
+
+/* ================= カーソル・注視クリック ================= */
+function showCursor(on) {
+  $("cursor").style.display = on ? "block" : "none";
+  $("cursorDot").style.display = on ? "block" : "none";
+}
+function updateCursorAndDwell(now) {
+  // 平滑化（ジッタ吸収）
+  gaze.x += (gazeRaw.x - gaze.x) * 0.35;
+  gaze.y += (gazeRaw.y - gaze.y) * 0.35;
+  const c = $("cursor"), d = $("cursorDot");
+  c.style.transform = `translate(${gaze.x}px, ${gaze.y}px)`;
+  d.style.transform = `translate(${gaze.x}px, ${gaze.y}px)`;
+
+  const el = document.elementFromPoint(gaze.x, gaze.y);
+  const target = el && el.closest ? el.closest("[data-dwell]") : null;
+  document.querySelectorAll(".gazed").forEach(e => { if (e !== target) e.classList.remove("gazed"); });
+  if (target) target.classList.add("gazed");
+
+  let progress = 0;
+  if (dwellEnabled && target && (mode === "run" || mode === "sim")) {
+    if (target !== dwellTarget) { dwellTarget = target; dwellStart = now; dwellFired = false; }
+    progress = clamp((now - dwellStart) / DWELL_MS, 0, 1);
+    if (progress >= 1 && !dwellFired) {
+      dwellFired = true;
+      target.click();
+    }
+  } else {
+    dwellTarget = null;
+  }
+  c.style.setProperty("--p", progress);
+}
+
+/* まばたきクリック */
+let eyesClosedSince = 0, blinkArmed = true;
+function checkBlink(ear, now) {
+  if (!blinkEnabled || mode !== "run") return;
+  if (ear < 0.14) {
+    if (!eyesClosedSince) eyesClosedSince = now;
+  } else {
+    if (eyesClosedSince && now - eyesClosedSince > 120 && now - eyesClosedSince < 600 && blinkArmed) {
+      const el = document.elementFromPoint(gaze.x, gaze.y);
+      const target = el && el.closest ? el.closest("[data-dwell]") : null;
+      if (target) target.click();
+      blinkArmed = false;
+      setTimeout(() => blinkArmed = true, 700);
+    }
+    eyesClosedSince = 0;
+  }
+}
+
+/* ================= カメラ + MediaPipe ================= */
+let landmarker = null, video = $("cam"), lastVideoTime = -1;
+
+async function startCamera() {
+  const err = $("startError");
+  err.textContent = "モデルを読み込み中…";
+  try {
+    const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+    const fileset = await vision.FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const opts = delegate => ({
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+        delegate,
+      },
+      runningMode: "VIDEO",
+      numFaces: 1,
+    });
+    try {
+      landmarker = await vision.FaceLandmarker.createFromOptions(fileset, opts("GPU"));
+    } catch {
+      landmarker = await vision.FaceLandmarker.createFromOptions(fileset, opts("CPU"));
+    }
+    err.textContent = "カメラを起動中…";
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    $("startScreen").classList.add("hidden");
+    $("camWrap").style.display = "block";
+    $("status").style.display = "block";
+    startCalibration();
+    requestAnimationFrame(loop);
+  } catch (e) {
+    err.textContent = "起動失敗: " + (e.message || e) +
+      "（カメラ許可とHTTPS接続を確認してください）";
+  }
+}
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    const res = landmarker.detectForVideo(video, now);
+    if (res.faceLandmarks && res.faceLandmarks.length) {
+      faceSeen = true;
+      lastFeature = extractFeature(res.faceLandmarks[0]);
+      if (mode === "run" && calibModel) {
+        const v = featureVector(lastFeature);
+        gazeRaw.x = clamp(dot(calibModel.wx, v), 0, 1) * innerWidth;
+        gazeRaw.y = clamp(dot(calibModel.wy, v), 0, 1) * innerHeight;
+      }
+      checkBlink(lastFeature.ear, now);
+    } else {
+      faceSeen = false; lastFeature = null;
+    }
+    fpsCount++;
+    if (now - fpsTime > 1000) { fpsShown = fpsCount; fpsCount = 0; fpsTime = now; }
+  }
+  if (mode === "run" || mode === "sim") updateCursorAndDwell(now);
+  if (mode !== "idle" && mode !== "sim") {
+    $("status").textContent =
+      `顔: ${faceSeen ? "検出中" : "未検出"}  ${fpsShown}fps\n` +
+      (lastFeature
+        ? `虹彩 x:${lastFeature.gx.toFixed(2)} y:${lastFeature.gy.toFixed(2)}`
+        : "カメラに顔を向けてください");
+  }
+}
+
+/* ================= シミュレーション（指／マウス） ================= */
+function startSim() {
+  mode = "sim";
+  $("startScreen").classList.add("hidden");
+  $("status").style.display = "block";
+  $("status").textContent = "シミュレーション: 指／マウスが視線の代わり\nアイコンに約1秒止めるとクリック";
+  showCursor(true);
+  const move = e => {
+    const t = e.touches ? e.touches[0] : e;
+    gazeRaw.x = t.clientX; gazeRaw.y = t.clientY;
+  };
+  addEventListener("pointermove", move);
+  addEventListener("touchmove", move, { passive: true });
+  requestAnimationFrame(function simLoop(now) {
+    if (mode === "sim") { updateCursorAndDwell(now); requestAnimationFrame(simLoop); }
+  });
+}
+
+$("startCamBtn").addEventListener("click", startCamera);
+$("startSimBtn").addEventListener("click", startSim);
+</script>
+</body>
+</html>
